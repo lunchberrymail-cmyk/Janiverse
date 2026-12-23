@@ -1,5 +1,6 @@
-type IconName = 'settings' | 'memory' | 'customize' | 'new-chat' | 'all-chats' | 'prompt' | 'persona' | 'tools' | 'menu' | 'import' | 'arrow' | 'embeddings' | 'extension' | 'camera' | 'lorebook' | 'group' | 'voice' | 'edit' | 'trash' | 'regenerate' | 'continue' | 'message' | 'swipes';
+type IconName = 'settings' | 'memory' | 'customize' | 'new-chat' | 'all-chats' | 'prompt' | 'persona' | 'tools' | 'menu' | 'import' | 'arrow' | 'embeddings' | 'extension' | 'camera' | 'lorebook' | 'group' | 'voice' | 'edit' | 'trash' | 'regenerate' | 'continue' | 'message' | 'swipes' | 'pin';
 const paths: Record<IconName, string[]> = {
+  pin: ['M12 17v5', 'M8 3h8l-1 7 3 3v3H6v-3l3-3-1-7Z'],
   regenerate: ['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5'],
   continue: ['M9 10l-5 5 5 5', 'M20 4v7a4 4 0 0 1-4 4H4'],
   message: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],

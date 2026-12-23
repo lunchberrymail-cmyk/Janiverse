@@ -1,4 +1,4 @@
-import type { SpindleAPI, CharacterCreateDTO } from 'lumiverse-spindle-types';
+import type { SpindleAPI, CharacterCreateDTO, CharacterUpdateDTO } from 'lumiverse-spindle-types';
 import { libraryChannel, portraitLimit, type LibraryResult, type LibraryFailure } from './library-protocol';
 import { soundCloudTrackUrl } from './soundcloud';
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -16,6 +16,20 @@ function characterInput(value: unknown): CharacterCreateDTO | undefined {
   }
   if (value.extensions !== undefined) { if (!object(value.extensions)) return; input.extensions = value.extensions; }
   return input;
+}
+
+/** The edit form's own fields. Lorebooks and other extension data are not reachable from here. */
+function characterChanges(value: unknown): CharacterUpdateDTO | undefined {
+  if (!object(value)) return;
+  const { extensions, world_book_ids: _books, ...rest } = value;
+  // A placeholder name lets the shared check run when the name itself is unchanged.
+  const checked = characterInput({ name: 'unchanged', ...rest }); if (!checked) return;
+  const { name, ...input } = checked; const changes: CharacterUpdateDTO = { ...input, ...(value.name === undefined ? {} : { name }) };
+  if (extensions !== undefined) {
+    if (!object(extensions) || Object.keys(extensions).join() !== 'alternate_character_name' || typeof extensions.alternate_character_name !== 'string' || extensions.alternate_character_name.length > 200) return;
+    changes.extensions = { alternate_character_name: extensions.alternate_character_name };
+  }
+  return Object.keys(changes).length ? changes : undefined;
 }
 
 /** Explicit operations only; identity and permissions remain host-owned. */
@@ -44,6 +58,15 @@ export function registerLibraryHost(api: SpindleAPI): () => void {
           if (!input) { reply({ error: 'rejected' }); return; }
           if (typeof api.characters?.create !== 'function') { reply({ error: 'unavailable' }); return; }
           result = await api.characters.create(input, userId);
+        } else if (payload.operation === 'character.update') {
+          const input = characterChanges(payload.input);
+          if (!input || typeof payload.characterId !== 'string' || !payload.characterId || payload.characterId.length > 128 || typeof payload.expectedUpdatedAt !== 'number') { reply({ error: 'rejected' }); return; }
+          if (typeof api.characters?.get !== 'function' || typeof api.characters?.update !== 'function') { reply({ error: 'unavailable' }); return; }
+          const current = await api.characters.get(payload.characterId, userId);
+          if (disposed) return;
+          if (!current) { reply({ error: 'rejected' }); return; }
+          if (current.updated_at !== payload.expectedUpdatedAt) { reply({ error: 'conflict' }); return; }
+          result = await api.characters.update(payload.characterId, input, userId);
         } else if (payload.operation === 'portrait.save') {
           if (typeof payload.characterId !== 'string' || !payload.characterId || payload.characterId.length > 128
             || typeof payload.uploadId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.uploadId)

@@ -447,3 +447,22 @@ describe('Creator’s Note formatting', () => {
     expect(profileMarkup('First line\nSecond line\n\nNew paragraph').replace(/ class=""/g, '')).toBe('<p>First line<br>Second line</p><p>New paragraph</p>');
   });
 });
+
+describe('pinned chats', () => {
+  let saved: Record<string, any>;
+  beforeEach(() => { saved = {}; ctx.settings = { get: async (key: string) => structuredClone(saved[key]), set: async (key: string, value: unknown) => { saved[key] = structuredClone(value); } }; });
+  const pinnedCards = () => [...root().querySelectorAll('.jb-mc-pinned-card')];
+  test('pins show first, open their chat and can be removed', async () => {
+    saved['my_chats:pinned'] = ['ada-old', 'mira-latest']; setup().activate(); await flush(); await flush();
+    expect(pinnedCards().map(node => node.querySelector('strong')!.textContent)).toEqual(['Mira', 'Ada']);
+    const heading = root().querySelector('.jb-mc-pinned-heading')!; expect(heading.compareDocumentPosition(root().querySelector('.jb-mc-resume-grid:not(.jb-mc-pinned-grid)')!) & 4).toBe(4);
+    pinnedCards()[1].querySelector('button')!.click(); await flush(); expect(invoked.at(-1)!.params).toEqual({ chatId: 'ada-old' });
+    pinnedCards()[0].querySelector<HTMLButtonElement>('.jb-mc-unpin')!.click(); await flush(); await flush();
+    expect(saved['my_chats:pinned']).toEqual(['ada-old']); expect(pinnedCards()).toHaveLength(1); expect(mutations).toEqual([]);
+  });
+  test('a deleted chat loses its pin, while a failed read keeps it', async () => {
+    saved['my_chats:pinned'] = ['gone', 'busy']; const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init: any) => String(input).includes('/chats/gone') ? new Response('{}', { status: 404 }) : String(input).includes('/chats/busy') ? new Response('{}', { status: 500 }) : inner(input, init)) as any;
+    setup().activate(); await flush(); await flush(); expect(saved['my_chats:pinned']).toEqual(['busy']); expect(pinnedCards()).toHaveLength(1); expect(pinnedCards()[0].textContent).toContain('could not be loaded');
+  });
+});

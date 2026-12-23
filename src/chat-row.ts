@@ -8,7 +8,13 @@ type Options = {
   deleted(): void;
   refresh(): void;
   closed(): void;
+  pin?: { active(): boolean; toggle(): Promise<void> };
 };
+
+export function showPinned(button: HTMLButtonElement, chat: Chat, pinned: boolean) {
+  button.setAttribute('aria-pressed', String(pinned)); button.title = pinned ? 'Unpin chat' : 'Pin chat';
+  button.setAttribute('aria-label', `${button.title}: ${chat.name || 'Untitled chat'}`);
+}
 
 /** Row actions are siblings of Continue, so editing never opens the conversation. */
 export function addChatRowActions(ctx: SpindleFrontendContext, row: HTMLElement, chat: Chat, options: Options) {
@@ -23,6 +29,12 @@ export function addChatRowActions(ctx: SpindleFrontendContext, row: HTMLElement,
   }
   const rename = action('Rename chat', 'edit', () => open('rename'));
   const remove = action('Delete chat', 'trash', () => open('delete'));
+  if (options.pin) {
+    const choice = options.pin, pin = document.createElement('button'); pin.type = 'button'; pin.className = 'jb-mc-row-action jb-mc-pin'; pin.append(icon('pin'));
+    showPinned(pin, chat, choice.active());
+    pin.addEventListener('click', () => { if (!current() || busy || pin.disabled) return; pin.disabled = true; void choice.toggle().finally(() => { pin.disabled = false; showPinned(pin, chat, choice.active()); }); });
+    actions.append(pin);
+  }
   actions.append(rename, remove); row.append(actions, editor);
   function close() {
     if (busy) return;

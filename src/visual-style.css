@@ -73,7 +73,7 @@
 .jb-creator { color: var(--jb-violet); font-size: 12px; font-weight: 600; }
 .jb-description { min-height: 74px; padding: 8px; background: #ffffff06; color: #d7cfef; font-size: 11.2px; line-height: 1.55; }
 .jb-tags { gap: 5px; max-height: 56px; }
-.jb-tags span { border-color: #ffffff4d; border-radius: 6px; color: #d7ccff; font-size: 11px; padding: 3px 7px; }
+.jb-tags :is(span, .jb-card-tag) { border-color: #ffffff4d; border-radius: 6px; color: #d7ccff; font-size: 11px; padding: 3px 7px; }
 .jb-card .jb-card-favorite { border-color: #d6b6e54d; background: #22152ee6; color: #e7d7f6; }
 .jb-card .jb-card-favorite[aria-pressed=true] { background: #67275ce6; color: #ffc0f1; }
 .jb-recent-card { border-color: #8b45ff80; background: linear-gradient(135deg, #321751, #211337); box-shadow: inset 0 1px 0 #e7b9ff17; }

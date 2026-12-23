@@ -362,3 +362,5 @@
 .jb-character-choice-option p{flex:1;margin:0;color:#bcb8c7;font-size:13px;line-height:1.5}
 .jb-character-choice-option .jb-button{align-self:flex-start}
 @media(max-width:520px){.jb-character-choice-list{grid-template-columns:minmax(0,1fr)}}
+
+.jb-settings-unbind { margin: 10px 0 14px; }

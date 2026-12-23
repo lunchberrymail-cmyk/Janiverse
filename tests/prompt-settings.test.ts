@@ -88,6 +88,7 @@ beforeEach(() => {
     if (path.startsWith('/preset-profiles/')) {
       const key = path.replace('/preset-profiles/', '');
       if (method === 'PUT') { if (rejectBinding) return json({}, 500); const result = { ...body, captured_at: 200 }; bindings.set(key, result); return json(result); }
+      if (method === 'DELETE') { bindings.delete(key); return json({ success: true }); }
       return bindings.has(key) ? json(bindings.get(key)) : json({}, 404);
     }
     if (path === '/presets/registry' && method === 'GET') {
@@ -784,4 +785,15 @@ test('a Janiverse copy drops the Prompt Stash link so edits never reach the orig
   await start(); change('global-prompt', 'MY EDIT'); await save();
   const copied = presets.get('copy-1')!; expect(copied.prompt_order.length).toBeGreaterThan(0); expect(copied.prompt_order.some((item: any) => 'stashId' in item)).toBe(false);
   expect(presets.get('native-default')).toEqual(before);
+});
+
+test('a character prompt binds to that character only, even when it matches the inherited preset, and can be removed', async () => {
+  connection.preset_id = null; selectedId = null; bindings.set('connection/connection-1', inherited!);
+  const start = async () => { editor.open('prompt', { id: 'char-9', name: 'Mira' }); await settle(); };
+  await start(); expect(root.textContent).toContain('Every chat with Mira uses this prompt'); const stop = 'Stop using a prompt for this character'; expect(button(stop).hidden).toBe(true);
+  await save(); expect(writes().map(call => `${call.method} ${call.path}`)).toEqual(['PUT /preset-profiles/character/char-9']);
+  expect(bindings.get('character/char-9')).toMatchObject({ preset_id: 'original' }); expect(bindings.has('chat/chat-1')).toBe(false); expect(connection.preset_id).toBeNull();
+  expect(button(stop).hidden).toBe(false); await save(); expect(writes()).toHaveLength(1);
+  button(stop).click(); await settle(); expect(writes().at(-1)).toMatchObject({ method: 'DELETE', path: '/preset-profiles/character/char-9' });
+  expect(bindings.has('character/char-9')).toBe(false); expect(bindings.has('connection/connection-1')).toBe(true); expect(button(stop).hidden).toBe(true); expect(root.textContent).toContain('Mira now uses your usual prompt');
 });

@@ -114,3 +114,18 @@
 .jb-delete-confirmation button+button{margin-left:8px}
 .jb-delete-confirmation[hidden],.jb-profile-window .jb-delete-card[hidden]{display:none!important}
 .jb-profile-sidebar>.jb-soundcloud{margin-bottom:14px}
+/* Clean up copies */
+.jb-profile-copies .jb-profile-cleanup { margin-top: 6px; padding-left: 0; text-decoration: underline; text-underline-offset: 3px; }
+.jb-copy-cleanup .jb-copy-list { display: grid; gap: 10px; margin: 16px 0; }
+.jb-copy-cleanup .jb-copy-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 12px; border: 1px solid #5d5a66; border-radius: 10px; background: #37383e; }
+.jb-copy-cleanup .jb-copy-kept { border-color: #b98cc9; background: #41354a; }
+.jb-copy-cleanup .jb-copy-portrait { position: relative; display: grid; place-items: center; width: 64px; height: 78px; overflow: hidden; border-radius: 7px; background: #54465f; color: #d9c1e6; font-size: 24px; }
+.jb-copy-cleanup .jb-copy-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.jb-copy-cleanup .jb-copy-info { display: grid; gap: 4px; min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.jb-copy-cleanup .jb-copy-info :is(p, ul) { margin: 0; } .jb-copy-cleanup .jb-copy-info small { color: #b4afbf; }
+.jb-copy-cleanup .jb-copy-info summary { cursor: pointer; color: #d7b5ee; } .jb-copy-cleanup .jb-copy-info ul { max-height: 160px; overflow: auto; padding-left: 18px; }
+.jb-copy-cleanup .jb-copy-note { color: #f0c8a0; }
+.jb-copy-cleanup .jb-copy-choices { display: grid; gap: 8px; } .jb-copy-cleanup .jb-copy-choices label { display: flex; align-items: center; gap: 7px; min-height: 32px; font-size: 13px; cursor: pointer; }
+.jb-copy-cleanup .jb-copy-warning { padding: 14px; border: 1px solid #ca7184; border-radius: 9px; background: #672e3966; font-size: 13px; line-height: 1.55; }
+.jb-copy-cleanup .jb-copy-warning p { margin: 0 0 6px; } .jb-copy-cleanup .jb-copy-warning ul { max-height: 170px; overflow: auto; margin: 0; padding-left: 20px; }
+@media (max-width: 520px) { .jb-copy-cleanup .jb-copy-row { grid-template-columns: 48px minmax(0, 1fr); } .jb-copy-cleanup .jb-copy-portrait { width: 48px; height: 60px; } .jb-copy-cleanup .jb-copy-choices { grid-column: 1 / -1; grid-auto-flow: column; justify-content: start; gap: 24px; } .jb-copy-cleanup .jb-copy-choices label { min-height: 44px; } }

@@ -5,7 +5,8 @@ import { requestHostUuid } from './uuid-client';
 
 type Json = Record<string, unknown>;
 type Preset = { id: string; name: string; provider: string; engine: string; parameters: Json; prompts: Json; metadata: Json; prompt_order: Json[]; cache_revision: number };
-type Loaded = { scope: Scope; preset: Preset; binding: Binding | null; blockId: string | null; sourceId: string | null };
+type Loaded = { scope: Scope; preset: Preset; binding: Binding | null; blockId: string | null; sourceId: string | null; bound?: boolean };
+export type PromptCharacter = { id: string; name: string };
 type PromptMode = 'custom' | 'preset';
 type PresetChoice = { id: string; name: string; provider: string };
 type PromptBase = { preset: Preset; binding: Binding | null; blockId: string | null; defaultsSourceId?: string };
@@ -48,11 +49,11 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
   let disposed = false;
   let active: { modal: EditorHandle; abort: AbortController; closed: boolean } | undefined;
   let ids = 0;
-  function open(initial: 'prompt' | 'generation' = 'prompt') {
+  function open(initial: 'prompt' | 'generation' = 'prompt', character?: PromptCharacter) {
     if (disposed) return;
     active?.modal.dismiss();
     const modal = ctx.ui.showModal({ title: 'Prompt and generation settings', width: 720, maxHeight: 880 });
-    render(modal, initial, false);
+    render(modal, initial, false, character);
   }
   function mount(target: HTMLElement) {
     if (disposed) return { destroy() {}, refresh() {} };
@@ -63,7 +64,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     const editor = render({ root, dismiss, onDismiss(listener) { if (!closed) listeners.add(listener); return () => listeners.delete(listener); } }, 'prompt', true);
     return { destroy: dismiss, refresh: editor.refresh };
   }
-  function render(modal: EditorHandle, initial: 'prompt' | 'generation', inline: boolean) {
+  function render(modal: EditorHandle, initial: 'prompt' | 'generation', inline: boolean, character?: PromptCharacter) {
     const session = { modal, abort: new AbortController(), closed: false }; active = session;
     const current = () => !disposed && active === session && !session.closed;
     modal.onDismiss(() => { session.closed = true; session.abort.abort(); if (active === session) active = undefined; });
@@ -188,6 +189,9 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     const advanced = node('details', 'jb-settings-advanced jb-settings-details');
     const presetInfo = node('p', 'jb-settings-help');
     advanced.append(node('summary', '', 'How these settings are saved'), presetInfo, node('p', 'jb-settings-help', 'Saved preset binds the original preset without creating or updating a preset row. Custom prompt and Customize a copy save a separate native Loom preset; later edits reuse that copy. This chat uses a chat binding; an API configuration uses a connection binding. Chat, persona, and character bindings take priority over an API configuration. No universal default is replaced. If no preset was selected, this API configuration receives the chosen preset as its fallback.'), node('p', 'jb-settings-help', 'Assistant prefill follows your connection’s existing reply prefix. Continue uses the message being continued instead.'));
+    const where = (kind = loaded?.scope.kind) => kind === 'character' ? 'this character' : kind === 'connection' ? 'this API configuration' : 'this chat';
+    const unbind = button('Stop using a prompt for this character', () => { void removeCharacterPrompt(); }); unbind.classList.add('jb-settings-unbind'); unbind.hidden = true;
+    const characterHelp = node('p', 'jb-settings-help', character ? `Every chat with ${character.name} uses this prompt, including chats you already have. A prompt saved inside a chat, or for the persona you are using, comes first. Group chats do not use it.` : ''); characterHelp.hidden = !character;
     const status = node('p', 'jb-settings-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
     const requestButton = button('Enable permissions', () => { void enablePermissions(); }); requestButton.hidden = true;
     const reloadButton = button('Reload saved settings', () => { void load(); }, 'jb-settings-cancel');
@@ -196,10 +200,10 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     if (inline) advanced.append(reloadButton); else actions.append(reloadButton, cancel);
     actions.append(save);
     if (!inline) modal.root.append(tabs, heading, intro);
-    modal.root.append(scopeInfo, rawLabel, promptPanel, generationPanel, advanced, status, actions); show(selected);
+    modal.root.append(scopeInfo, characterHelp, unbind, rawLabel, promptPanel, generationPanel, advanced, status, actions); show(selected);
     options.nativeWay?.(modal.root, () => modal.dismiss());
     if (inline) actions.prepend(status);
-    const editable = [prompt, promptName, prefill, enabled, raw, sourceChoice, presetChoice, ...exampleButtons, ...inputs.values(), ...sliders.values(), ...(manager ? [manager] : []), ...(illarin ? [illarin] : [])];
+    const editable = [unbind, prompt, promptName, prefill, enabled, raw, sourceChoice, presetChoice, ...exampleButtons, ...inputs.values(), ...sliders.values(), ...(manager ? [manager] : []), ...(illarin ? [illarin] : [])];
     function syncSlider(key: string) {
       const slider = sliders.get(key), item = samplerFields.find(field => field.key === key); if (!slider || !item) return;
       const value = inputs.get(key)!.value.trim() === '' ? null : Number(inputs.get(key)!.value);
@@ -223,7 +227,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     }
     function message(text: string, tone = '') { status.textContent = text; status.dataset.tone = tone; }
     modal.root.addEventListener('input', () => { if (status.dataset.tone === 'success') message(''); });
-    function requiredPermissions() { return loaded?.scope.kind === 'chat' || (!!ctx.getActiveChat().chatId && location.pathname.startsWith('/chat/')) ? ['presets', 'chats', 'generation'] : ['presets', 'generation']; }
+    function requiredPermissions() { return !character && loaded?.scope.kind === 'chat' || (!character && !!ctx.getActiveChat().chatId && location.pathname.startsWith('/chat/')) ? ['presets', 'chats', 'generation'] : ['presets', 'generation']; }
     async function permissions() {
       const granted = await ctx.permissions.getGranted(); if (!current()) return false;
       const missing = requiredPermissions().filter(permission => !granted.includes(permission));
@@ -301,7 +305,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
       customize.hidden = promptMode !== 'preset' || customizeCopy;
       samplerGuide.hidden = promptMode !== 'preset' || customizeCopy && !copyDraft && !pendingCreated; samplerGuideSteps.hidden = useSavedOriginal(); samplerGuideActions.hidden = !useSavedOriginal();
       samplerGuideTitle.textContent = useSavedOriginal() ? 'These values come from your preset' : 'Adjust your copy, then save';
-      samplerGuideText.textContent = useSavedOriginal() ? `“${base.preset.name}” is read-only here. Edit the original in Preset → Samplers (affects other chats using it), or customize a copy for ${loaded?.scope.kind === 'connection' ? 'this API configuration' : 'this chat'}.` : `Editing “${promptName.value}”. Nothing changes until you save.`;
+      samplerGuideText.textContent = useSavedOriginal() ? `“${base.preset.name}” is read-only here. Edit the original in Preset → Samplers (affects other chats using it), or customize a copy for ${where()}.` : `Editing “${promptName.value}”. Nothing changes until you save.`;
       nativeInfo.textContent = useSavedOriginal() ? 'The saved preset is used unchanged. Edit the original in Manage / import presets, or choose Customize a copy.' : 'Your character, persona, and chat memory stay included.';
       promptField.querySelector('.jb-settings-label')!.textContent = promptMode === 'custom' ? 'Your prompt' : !base.blockId ? 'Additional instructions' : 'Global prompt';
       if (!preserveDraft || !promptDirty) { const target = base.preset.prompt_order.find(b => b.id === base.blockId); prompt.value = typeof target?.content === 'string' ? target.content : ''; }
@@ -338,7 +342,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     }
     sourceChoice.addEventListener('change', () => { void chooseSource(sourceChoice.value === 'custom' ? 'custom' : 'preset', presetChoice.value); });
     presetChoice.addEventListener('change', () => { void chooseSource('preset', presetChoice.value); });
-    const { getScope, effective } = createNativePresetResolution(ctx, api);
+    const { getScope, effective } = createNativePresetResolution(ctx, api, character);
     async function load() {
       const version = ++loadVersion; const loadCurrent = () => current() && version === loadVersion;
       loading = true; let chooseFallback = false;
@@ -361,7 +365,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
         const owned = rec(preset.metadata[markerKey]);
         promptMode = !preset.id || isNativeDefault(preset) || owned.owner === owner && owned.promptMode === 'custom' ? 'custom' : 'preset';
         customizeCopy = owned.owner === owner && owned.scope === `${scope.kind}:${scope.id}`;
-        loaded = { scope, preset, binding: resolved.binding, blockId: sourceBlock(preset, resolved.binding, promptMode), sourceId: resolved.preset_id };
+        loaded = { scope, preset, binding: resolved.binding, blockId: sourceBlock(preset, resolved.binding, promptMode), sourceId: resolved.preset_id, bound: resolved.source === 'character' }; unbind.hidden = !loaded.bound;
         nativeInfo.textContent = 'Your character, persona, and chat memory stay included.';
         renderSource(loaded);
         scopeInfo.textContent = `Applies to: ${scope.label}`; presetInfo.textContent = `Currently applied preset: ${preset.id ? preset.name : 'Created on first save'}`;
@@ -425,15 +429,16 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
           if (!fresh || fresh.cache_revision !== preset.cache_revision) throw new Error('conflict');
           preset = fresh;
         }
-        if (useSavedOriginal() && !sourceDirty && !loaded.scope.raw) {
+        const inherited = loaded.scope.kind === 'character' && !loaded.bound;
+        if (useSavedOriginal() && !sourceDirty && !loaded.scope.raw && !inherited) {
           // Nothing was changed. Keep native inheritance and linked-default
           // behavior rather than unnecessarily capturing another scope binding.
-          message(loaded.scope.kind === 'chat' ? 'This conversation already uses the saved preset unchanged.' : 'This API configuration already uses the saved preset unchanged.', 'success');
+          message(loaded.scope.kind === 'character' ? 'This character already uses the saved preset unchanged.' : loaded.scope.kind === 'chat' ? 'This conversation already uses the saved preset unchanged.' : 'This API configuration already uses the saved preset unchanged.', 'success');
           return;
         }
-        if (!useSavedOriginal() && !asNew && !loaded.scope.raw && !staged && !pendingCreated && !copyDraft && !(promptDirty || prefillDirty || samplersDirty || sourceDirty || nameDirty) && preset.id && preset.id === loaded.sourceId && rec(preset.metadata[markerKey]).owner === owner) {
+        if (!useSavedOriginal() && !asNew && !inherited && !loaded.scope.raw && !staged && !pendingCreated && !copyDraft && !(promptDirty || prefillDirty || samplersDirty || sourceDirty || nameDirty) && preset.id && preset.id === loaded.sourceId && rec(preset.metadata[markerKey]).owner === owner) {
           // A custom prompt reused from another chat is already applied; saving again would only duplicate it.
-          message(loaded.scope.kind === 'chat' ? 'This conversation already uses this prompt.' : 'This API configuration already uses this prompt.', 'success');
+          message(loaded.scope.kind === 'character' ? 'This character already uses this prompt.' : loaded.scope.kind === 'chat' ? 'This conversation already uses this prompt.' : 'This API configuration already uses this prompt.', 'success');
           return;
         }
         const next = copy(preset); const owned = rec(next.metadata[markerKey]);
@@ -496,8 +501,9 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
         const bindingBody = { preset_id: saved.id, block_states: states, ...(sourceBinding?.prompt_variables ? { prompt_variables: sourceBinding.prompt_variables } : {}) };
         const binding = await api<Binding>(`/preset-profiles/${loaded.scope.kind}/${encodeURIComponent(loaded.scope.id)}`, 'PUT', bindingBody);
         if (!current()) return;
-        loaded.binding = binding; loaded.sourceId = saved.id;
-        if (loaded.scope.connectionId && !string(ctx.state?.get('loom.activePresetId'))) {
+        loaded.binding = binding; loaded.sourceId = saved.id; loaded.bound = loaded.scope.kind === 'character'; unbind.hidden = !loaded.bound;
+        // A character's prompt must not become the connection's general fallback.
+        if (loaded.scope.kind !== 'character' && loaded.scope.connectionId && !string(ctx.state?.get('loom.activePresetId'))) {
           const connection = await api<Json>(`/connections/${encodeURIComponent(loaded.scope.connectionId)}`);
           if (!string(connection?.preset_id)) await api<Json>(`/connections/${encodeURIComponent(loaded.scope.connectionId)}`, 'PUT', { preset_id: saved.id });
         }
@@ -507,7 +513,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
         if (!current()) return;
         if (resolved.preset_id !== saved.id) throw new Error('binding-not-active');
         promptDirty = prefillDirty = samplersDirty = sourceDirty = nameDirty = false; pendingCreated = copyDraft = false; staged = undefined; renderSource(loaded); scopeInfo.textContent = `Applies to: ${loaded.scope.label}`; presetInfo.textContent = `Currently applied preset: ${saved.name}`;
-        const resultMessage = loaded.scope.kind === 'chat' ? 'Saved for this conversation.' : 'Saved for this API configuration. Chats with their own instructions keep them.';
+        const resultMessage = loaded.scope.kind === 'character' ? `Saved for every chat with ${character!.name}.` : loaded.scope.kind === 'chat' ? 'Saved for this conversation.' : 'Saved for this API configuration. Chats with their own instructions keep them.';
         message(`${resultMessage} Saved as “${saved.name}”. Choose Saved preset to reuse it in another chat.`, 'success');
       } catch (error) {
         if (!current()) return;
@@ -515,6 +521,15 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
         if (why === 'permission') return;
         message(why === 'unconfirmed-create' ? 'The save could not be confirmed. Reload saved settings and check Saved preset for your prompt name before trying again.' : why === 'conflict' ? 'The native preset changed while you were editing. Your draft is still here. Reload saved settings before trying again.' : why === 'scope-changed' ? 'The active chat or API configuration changed. Reload saved settings before saving.' : why === 'binding-not-active' ? 'The preset was saved, but its native binding could not be verified. Reload saved settings before using it.' : 'Could not finish saving native settings. Your draft is still here; try again.', 'error');
       } finally { saving = false; if (current()) lock(!loaded); }
+    }
+    async function removeCharacterPrompt() {
+      if (!character || !current() || !loaded?.bound || loading || saving || sourceLoading) return;
+      saving = true; lock(true); message('Returning to your usual prompt…'); let removed = false;
+      try { await api(`/preset-profiles/character/${encodeURIComponent(character.id)}`, 'DELETE', undefined, true); removed = true; }
+      catch (error) { if (current() && (error as Error).message !== 'permission') message('Could not confirm the change. Reload saved settings to check.', 'error'); }
+      finally { saving = false; if (current()) lock(!loaded); }
+      if (!removed || !current()) return;
+      await load(); if (current() && loaded) message(`${character.name} now uses your usual prompt. The old one stays in Saved preset.`, 'success');
     }
     function refresh() {
       if (!current() || saving || sourceLoading) return;

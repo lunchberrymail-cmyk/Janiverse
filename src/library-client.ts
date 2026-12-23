@@ -7,6 +7,7 @@ export class LibrarySaveError extends Error {
   constructor(readonly kind: LibraryFailure) {
     super(kind === 'rejected' ? 'The host rejected this save. Check your fields and extension permissions.'
       : kind === 'unavailable' ? 'This host does not support this extension save. Use its native editor.'
+      : kind === 'conflict' ? 'This card was changed somewhere else.'
       : 'The save could not be confirmed. Check your library before trying again.');
   }
   get uncertain() { return this.kind === 'unknown'; }
@@ -30,7 +31,7 @@ export function saveLibrary(ctx: Context, save: LibrarySave, signal?: AbortSigna
       off = ctx.onBackendMessage(payload => {
         const reply = payload as { type?: unknown; requestId?: unknown; result?: LibraryResult; error?: unknown } | null;
         if (!reply || reply.type !== libraryChannel + ':result' || reply.requestId !== requestId) return;
-        if (reply.error === 'rejected' || reply.error === 'unavailable' || reply.error === 'unknown') finish(new LibrarySaveError(reply.error));
+        if (reply.error === 'rejected' || reply.error === 'unavailable' || reply.error === 'conflict' || reply.error === 'unknown') finish(new LibrarySaveError(reply.error));
         else if (reply.result && typeof reply.result.id === 'string' && reply.result.id) finish(undefined, reply.result);
         else finish(new LibrarySaveError('unknown'));
       });

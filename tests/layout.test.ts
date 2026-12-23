@@ -670,7 +670,7 @@ test('saved-copy selection keeps edited variants separate and uses the exact cop
   openCopies(); await flush(); expect(calls).toHaveLength(0); await chooseOlder();
   findButton('Favorite', document.querySelector('.jb-profile-window')!).click(); await flush();
   expect(savedFavorites).toEqual([older.id]);
-  findButton('Edit card', document.querySelector('.jb-profile-window')!).click(); await flush();
+  findButton('Full editor', document.querySelector('.jb-profile-window')!).click(); await flush();
   expect(calls).toEqual([{ ref: { kind: 'modal', id: 'character_editor' }, params: { id: older.id } }]);
   openCopies(); await flush(); await chooseOlder();
   findButton('Start new chat', document.querySelector('.jb-profile-window')!).click(); await flush();
@@ -751,17 +751,17 @@ test('Read Creator’s Notes stays on Home, renders the selected full note, and 
   expect(document.querySelector('.jb-profile-details')!.textContent).toContain('Definition stays in details.');
   expect([...document.querySelectorAll<HTMLDetailsElement>('.jb-profile-field')].every(field => !field.open)).toBe(true);
   expect(native.outerHTML).toBe(nativeMarkup);
-  findButton('Edit card', document.querySelector('.jb-profile-window')!).click(); await flush();
+  findButton('Full editor', document.querySelector('.jb-profile-window')!).click(); await flush();
   expect(calls).toEqual([{ ref: { kind: 'modal', id: 'character_editor' }, params: { id: 'char_0' } }]);
   expect(document.querySelector('[role=dialog]')).toBeNull();
   (document.querySelector('.jb-card') as HTMLElement).click(); await flush();
   const row = document.querySelector('.jb-profile-window .jb-profile-controls .jb-preview-actions')!;
-  expect([...row.querySelectorAll('button')].map(node => node.textContent).slice(-2)).toEqual(['Edit card', 'Delete card']);
+  expect([...row.querySelectorAll('button')].map(node => node.textContent).slice(-4)).toEqual(['Edit card', 'Full editor', 'Character prompt', 'Delete card']);
   expect([...document.querySelectorAll('.jb-profile-window button')].some(node => node.textContent === 'Close')).toBe(false);
   findButton('Delete card', row as HTMLElement).click();
   expect(document.querySelector<HTMLElement>('.jb-profile-removal .jb-delete-confirmation')!.hidden).toBe(false);
   findButton('Cancel', document.querySelector('.jb-profile-window')!).click(); expect(findButton('Delete card', row as HTMLElement).hidden).toBe(false);
-  findButton('Edit card', row as HTMLElement).click(); await flush();
+  findButton('Full editor', row as HTMLElement).click(); await flush();
   expect(document.querySelector('[role=dialog]')).toBeNull(); expect(document.querySelectorAll('.jb-card')).toHaveLength(24);
 });
 
@@ -1223,4 +1223,27 @@ test('Create a Character offers the familiar form or Lumiverse’s editor with i
   expect(calls).toEqual([{ ref: { kind: 'drawer_tab', id: 'characters' }, params: undefined }]);
   expect(document.querySelector('.jb-character-choice')).toBeNull();
   expect(document.querySelector<HTMLElement>('.jb-tutorial-companion')!.dataset.feature).toBe('character');
+});
+
+test('a card tag narrows Home without another library request, and an empty favorites list stays empty', async () => {
+  fetchResult = async url => respondPage([{ id: 'a', name: 'Elf one', tags: ['Elf'] }, { id: 'b', name: 'Ghost', tags: ['Horror'] }], url);
+  start(); await flush(); await flush(); const before = summaryRequests().length;
+  (document.querySelector('[aria-label="Filter by the tag Elf"]') as HTMLButtonElement).click(); await flush();
+  expect([...document.querySelectorAll('.jb-card')].map(node => node.getAttribute('aria-label'))).toEqual(['Elf one']); expect(summaryRequests()).toHaveLength(before);
+  (document.querySelector('[aria-label="Stop filtering by Elf"]') as HTMLButtonElement).click(); await flush(); expect(document.querySelectorAll('.jb-card')).toHaveLength(2);
+});
+
+test('New Chat in a group starts the same group, and an unreadable chat starts nothing', async () => {
+  dom.reconfigure({ url: 'http://localhost/chat/group_1' }); activeChat = { chatId: 'group_1', characterId: 'char_0' }; let readable = false; const posts: any[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any = {}) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/v1/chats/group_1') return readable ? Response.json({ id: 'group_1', name: 'The crew', character_id: 'char_4', metadata: { group: true, character_ids: ['char_0', 'char_4'] } }) : new Response('{}', { status: 500 });
+    if (url.pathname === '/api/v1/chats/group') { posts.push(JSON.parse(init.body)); return Response.json({ id: 'group_2' }); }
+    return inner(input, init);
+  }) as any;
+  start(); await flush(); const press = async () => { findButton('New Chat').click(); await flush(); await flush(); };
+  await press(); expect(posts).toHaveLength(0); expect(calls).toEqual([]);
+  readable = true; await press(); expect(posts).toEqual([{ character_ids: ['char_0', 'char_4'], name: 'The crew', greeting_character_id: 'char_4' }]);
+  expect(calls).toEqual([{ ref: { kind: 'route', id: '/chat/:chatId' }, params: { chatId: 'group_2' } }]);
 });

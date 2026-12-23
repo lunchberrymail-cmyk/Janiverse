@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
 import { createCharacterCreate } from '../src/character-create';
+import { LibrarySaveError } from '../src/library-client';
 import { withHostLibrary, mockSaveReply } from './host-library-fixture';
 
 const originals = { document: globalThis.document, fetch: globalThis.fetch, createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
@@ -212,4 +213,21 @@ test('a library shortcut that fails keeps the dialog open with a message instead
   ctx.host.surfaces.invoke = async () => { throw new Error('drawer unavailable'); };
   draft(); respond = async () => { throw new TypeError('network interrupted'); }; submit(); await settle();
   button('Open character library').click(); await settle(); expect(root().isConnected).toBe(true); expect(root().textContent).toContain('Could not open the character library');
+});
+
+const savedCard = { id: 'saved', name: 'Mira', description: 'Line one\r\nLine two', personality: 'Quiet', first_mes: 'Hello', alternate_greetings: ['Second'], tags: ['Elf'], updated_at: 7, image_id: 'old', extensions: { alternate_character_name: 'Mi', world_book_ids: ['book'] } };
+test('editing shows the saved card and sends only what changed', async () => {
+  respond = async () => json({ id: 'saved' }); let done = 0; creator.edit(savedCard, () => { done++; });
+  expect(control('personality').value).toBe('Quiet'); expect(root().querySelector('img')?.getAttribute('src')).toContain('/images/old');
+  submit(); await settle(); expect(requests).toHaveLength(0); expect(root().textContent).toContain('Nothing has changed yet');
+  control('scenario').value = 'A harbour'; control('chat_name').value = 'Captain'; submit(); await settle();
+  expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ operation: 'character.update', characterId: 'saved', expectedUpdatedAt: 7 });
+  expect(requests[0].input).toEqual({ scenario: 'A harbour', extensions: { alternate_character_name: 'Captain' } });
+  expect(done).toBe(1); expect(root().isConnected).toBe(false); expect(createdIds).toEqual([]);
+});
+
+test('a card changed elsewhere is not overwritten and the draft stays', async () => {
+  creator.destroy(); ctx = withHostLibrary(ctx, async () => { throw new LibrarySaveError('conflict'); }); creator = createCharacterCreate(ctx, {}); let done = 0;
+  creator.edit(savedCard, () => { done++; }); control('scenario').value = 'My text'; submit(); await settle();
+  expect(done).toBe(0); expect(root().isConnected).toBe(true); expect(control('scenario').value).toBe('My text'); expect(root().textContent).toContain('changed somewhere else');
 });

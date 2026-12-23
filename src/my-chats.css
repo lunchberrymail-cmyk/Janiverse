@@ -226,3 +226,13 @@
 @media (prefers-reduced-motion: reduce) {
   .jb-my-chats .jb-mc-resume-card { transition: none; }
 }
+/* Pinned chats reuse the Continue cards, with a pin that removes them. */
+.jb-my-chats .jb-mc-pinned-grid { margin-bottom: 30px; }
+.jb-my-chats .jb-mc-pinned-card { position: relative; min-width: 0; }
+.jb-my-chats .jb-mc-pinned-card .jb-mc-resume-card { width: 100%; min-height: 0; padding-right: 58px; border-color: #a879b1; }
+.jb-my-chats .jb-mc-pinned-card .jb-mc-resume-preview { margin-bottom: 0; -webkit-line-clamp: 1; }
+.jb-my-chats .jb-mc-unpin { position: absolute; top: 10px; right: 10px; }
+.jb-my-chats .jb-mc-pin[aria-pressed='true'] { color: #eeb3e6; }
+.jb-my-chats .jb-mc-pin[aria-pressed='true'] svg { fill: currentColor; }
+.jb-my-chats .jb-mc-start-group { display: block; margin: 0 0 14px; border-color: #e59de9; background: linear-gradient(180deg, #ea8de7, #d570dc); color: #211328; }
+@media (max-width: 680px) { .jb-my-chats .jb-mc-row-action { flex-basis: 40px; width: 40px; } }

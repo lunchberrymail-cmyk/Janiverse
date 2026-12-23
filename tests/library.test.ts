@@ -165,3 +165,17 @@ test('malformed replies and timeouts stay uncertain rather than encouraging dupl
     await expect(timeout).rejects.toBeInstanceOf(LibrarySaveError); await expect(timeout).rejects.toHaveProperty('kind', 'unknown');
   } finally { globalThis.setTimeout = saved; }
 });
+
+test('card edits send only allowed fields and refuse a card that changed since it was opened', async () => {
+  const h = harness(); const update = (input: any, expectedUpdatedAt = 7) => saveLibrary(h.ctx, { operation: 'character.update', characterId: 'card', expectedUpdatedAt, input });
+  try {
+    h.current().updated_at = 7;
+    await expect(update({ description: 'New text', extensions: { alternate_character_name: 'Mi' } })).resolves.toMatchObject({ id: 'card' });
+    expect(h.calls.at(-1)).toEqual(['update', 'card', { description: 'New text', extensions: { alternate_character_name: 'Mi' } }, 'real-user']);
+    expect(h.current().extensions.world_book_ids).toEqual(['book']);
+    const writes = () => h.calls.filter(call => call[0] === 'update').length;
+    await expect(update({ description: 'Stale' }, 6)).rejects.toMatchObject({ kind: 'conflict' });
+    for (const input of [{}, { extensions: { world_book_ids: [] } }, { extensions: { alternate_character_name: 'x', janiverse: {} } }, { name: '' }, { tags: 'no' }]) await expect(update(input)).rejects.toMatchObject({ kind: 'rejected' });
+    expect(writes()).toBe(1);
+  } finally { h.stop(); }
+});

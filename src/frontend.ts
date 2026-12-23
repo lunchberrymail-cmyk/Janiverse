@@ -48,6 +48,8 @@ import { openFeatureTutorial, type TutorialFeature } from './feature-tutorials';
 import { tutorialScreenshots } from './tutorial-screenshots';
 import { readOptionalState, subscribeOptionalState } from './optional-state';
 import { createWelcome } from './welcome';
+import { createTagFilter } from './tag-filter';
+import { openCopyCleanup } from './copy-cleanup';
 import { openGlossary } from './glossary';
 import { openCharacterChoice } from './character-choice';
 import { mountLumiverseWay, openLumiverseWays, type LumiverseWay } from './lumiverse-ways';
@@ -89,7 +91,9 @@ export function setup(ctx: SpindleFrontendContext) {
   const cleanups: Array<() => void> = [];
   const notePreviews = new Map<string, { revision: number | undefined; text: string; creator?: CreatorAttribution }>();
   const signatures: CharacterSignatureCache = new Map();
-  let libraryCache: { key: string; groups: CharacterGroup[]; cardCount: number } | undefined;
+  let libraryCache: { key: string; groups: CharacterGroup[]; cardCount: number; hiddenCount: number } | undefined;
+  let indexCache: { key: string; characters: Character[] } | undefined;
+  const dropLibrary = () => { libraryCache = undefined; indexCache = undefined; };
   const favoriteWrites = new Map<string, boolean>();
   let favoriteQueue = Promise.resolve();
   const favoriteHearts = new Set<() => void>();
@@ -172,7 +176,7 @@ export function setup(ctx: SpindleFrontendContext) {
     });
   }
   // Replacing an editor aborts its native writes, so these wait for a running save.
-  function openPrompt(tab: 'prompt' | 'generation') { if (!settingsWindow.busy()) promptSettings.open(tab); }
+  function openPrompt(tab: 'prompt' | 'generation', character?: { id: string; name: string }) { if (!settingsWindow.busy()) promptSettings.open(tab, character); }
   function openMemory(chatId: string) { if (!settingsWindow.busy()) memory.open(chatId); }
   function openCustomize() {
     if (settingsWindow.busy()) return;
@@ -181,7 +185,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (panel) settingsWindow.adoptCustomize(panel, () => customize.close());
   }
   const cardImport = createCardImport(ctx, {
-    onImported: () => { libraryCache = undefined; offset = 0; void loadCharacters(); },
+    onImported: () => { dropLibrary(); offset = 0; void loadCharacters(); },
     openCharacter: id => {
       void ctx.characters.get(id).then(value => {
         const character = payload(value);
@@ -191,7 +195,8 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   const characterCreate = createCharacterCreate(ctx, {
     nativeWay: (target, close) => mountLumiverseWay(target, 'character', wayActions, close),
-    onCreated: () => { libraryCache = undefined; offset = 0; void loadCharacters(); },
+    onEdited: id => { dropLibrary(); signatures.delete(id); notePreviews.delete(id); if (view === 'browse') void loadCharacters(); },
+    onCreated: () => { dropLibrary(); offset = 0; void loadCharacters(); },
     openCharacter: id => {
       void ctx.characters.get(id).then(value => {
         const character = payload(value);
@@ -243,6 +248,40 @@ export function setup(ctx: SpindleFrontendContext) {
     if (disposed) return false;
     if (!granted) { report('Enable the extension’s Chats permission in Extensions to start chats here.'); return false; }
     return invoke({ kind: 'entity_action', id: 'character_chat' }, { characterId, mode: 'new' });
+  }
+  let startingGroup = false;
+  async function startGroupChat(members: readonly string[], greeting: string, name: string): Promise<boolean> {
+    if (startingGroup) return false;
+    startingGroup = true;
+    try {
+      const ids = [...new Set(members)];
+      if (ids.length < 2) { report('A group chat needs at least two characters. Add one to this group first.'); return false; }
+      if (!await allowed('chats', 'Start the group conversation you asked for.')) { report('Enable the extension’s Chats permission in Extensions to start chats here.'); return false; }
+      if (disposed) return false;
+      const response = await fetch('/api/v1/chats/group', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ character_ids: ids, name: name || 'Group chat', ...(ids.includes(greeting) ? { greeting_character_id: greeting } : {}) }) });
+      if (!response.ok) throw new Error('group');
+      const chatId = payload(await response.json()).id; if (disposed) return false;
+      if (typeof chatId !== 'string' || !chatId) throw new Error('group');
+      if (!await invoke({ kind: 'route', id: '/chat/:chatId' }, { chatId })) report('Your new group chat is ready in My Chats.');
+      return true;
+    } catch { report('Could not confirm the new group chat. Check My Chats before trying again.'); return false; }
+    finally { startingGroup = false; }
+  }
+  /** New Chat from inside a chat: a group starts the same group again, never a solo chat with one member. */
+  async function startSameChat() {
+    const active = ctx.getActiveChat(); if (!active?.chatId || !active.characterId) return;
+    let chat: Record<string, unknown>;
+    try {
+      const response = await fetch(`/api/v1/chats/${encodeURIComponent(active.chatId)}?messages=false`, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error('read');
+      chat = payload(await response.json());
+    } catch { report('Could not read this chat, so no new one was started. Please try again.'); return; }
+    if (disposed) return;
+    const metadata = payload(chat.metadata);
+    if (metadata.group !== true) { await startChat(active.characterId); return; }
+    const members = Array.isArray(metadata.character_ids) ? metadata.character_ids.filter((id): id is string => typeof id === 'string' && !!id) : [];
+    await startGroupChat(members, typeof chat.character_id === 'string' ? chat.character_id : active.characterId, typeof chat.name === 'string' ? chat.name : '');
   }
   function openImport(guide?: ImportGuideAttachment) {
     if (!guide) { if (cardSetup.consumeMenuImport()) return; cardSetup.close(); }
@@ -348,7 +387,7 @@ export function setup(ctx: SpindleFrontendContext) {
   chatAction('Generation settings', () => openPrompt('generation'), 'prompt');
   const memoryMenuItem = chatAction('Chat Memory', () => { const chatId = ctx.getActiveChat()?.chatId; if (chatId) openMemory(chatId); }, 'memory');
   chatAction('Customize', openCustomize, 'customize');
-  chatAction('New Chat', () => { const characterId = ctx.getActiveChat()?.characterId; if (characterId) void startChat(characterId); }, 'new-chat');
+  chatAction('New Chat', () => { void startSameChat(); }, 'new-chat');
   chatAction('All Chats', () => setView('chats'), 'all-chats');
   chatMenu.append(chatMenuLabel, chatMenuItems); chatMenu.addEventListener('toggle', () => { if (chatMenu.open) keepMenuOnScreen(chatMenuItems); }); chatRight.append(api, helpButton, chatMenu); chatBar.append(back, chatRight);
   chatMenu.addEventListener('keydown', event => {
@@ -427,12 +466,13 @@ export function setup(ctx: SpindleFrontendContext) {
   const tools = el('div', 'jb-tools'); const filters = el('div', 'jb-filters'); filters.setAttribute('role', 'group'); filters.setAttribute('aria-label', 'Filter characters');
   const allButton = button('All characters', () => chooseFilter('all'), 'jb-filter jb-selected');
   const favoriteButton = button('♥ Favorites', () => chooseFilter('favorites'), 'jb-filter');
-  allButton.setAttribute('aria-pressed', 'true'); favoriteButton.setAttribute('aria-pressed', 'false'); filters.append(allButton, favoriteButton);
+  allButton.setAttribute('aria-pressed', 'true'); favoriteButton.setAttribute('aria-pressed', 'false'); const tagFilter = createTagFilter(ctx, () => { offset = 0; void loadCharacters(); }); cleanups.push(() => tagFilter.destroy());
+  filters.append(allButton, favoriteButton, tagFilter.toggle);
   const searchLabel = el('label', 'jb-search'); searchLabel.append(el('span', 'jb-sr-only', 'Search characters'));
   const search = el('input'); search.type = 'search'; search.placeholder = 'Search for characters or creators…'; search.maxLength = 256; searchLabel.append(search);
   const sort = el('select', 'jb-sort'); sort.setAttribute('aria-label', 'Sort characters');
   for (const [value, text] of [['created', 'Newest added'], ['name', 'Name A–Z']]) { const option = el('option', '', text); option.value = value; sort.append(option); }
-  masthead.append(searchLabel, create, more); heading.append(sort); tools.append(filters); home.append(tools, heading);
+  masthead.append(searchLabel, create, more); heading.append(sort); tools.append(filters); home.append(tools, tagFilter.root, heading);
   const grid = el('div', 'jb-grid'); const count = el('p', 'jb-count');
   let cardCleanups: Array<() => void> = [];
   function disposeCards() { const previous = cardCleanups; cardCleanups = []; previous.forEach(cleanup => cleanup()); }
@@ -451,7 +491,7 @@ export function setup(ctx: SpindleFrontendContext) {
         if (typeof character.id === 'string' && typeof character.name === 'string') preview(character as Character); else openProfile(id);
       }).catch(() => { if (!disposed) openProfile(id); });
     },
-    startChat,
+    startChat, startGroupChat,
   });
   mounts[2].append(myChats.root);
   // Our Home/My Chats browser lives in the hero slot, but also owns the native
@@ -523,11 +563,11 @@ export function setup(ctx: SpindleFrontendContext) {
         const copies = button(`${group.copies.length} saved copies`, () => preview(character, group.copies), 'jb-card-copies');
         copies.setAttribute('aria-label', `Choose saved copy of ${character.name}`); info.append(copies);
       }
-      const tags = el('div', 'jb-tags'); for (const tag of (character.tags || []).slice(0, 4)) tags.append(el('span', '', tag)); info.append(tags);
+      const tags = el('div', 'jb-tags'); for (const tag of (character.tags || []).slice(0, 4)) { const pick = button(tag, () => { tagFilter.choose(tag); heading.scrollIntoView?.({ block: 'nearest' }); }, 'jb-card-tag'); pick.setAttribute('aria-label', `Filter by the tag ${tag}`); tags.append(pick); } info.append(tags);
       card.append(cardTitle, media, info); grid.append(card);
     }
     if (!groups.length) {
-      const empty = el('div', 'jb-empty'); empty.append(el('h3', '', 'No character cards found'), el('p', '', filter === 'favorites' ? 'Character cards you favorite in Lumiverse appear here.' : search.value ? 'Try another name, creator, or description.' : 'Create or import a character card to add it to your library.'), button('Open character library', () => { void invoke({ kind: 'drawer_tab', id: 'characters' }); })); grid.append(empty);
+      const empty = el('div', 'jb-empty'); empty.append(el('h3', '', 'No character cards found'), el('p', '', tagFilter.active ? 'No card has all the tags you chose. Remove one to see more.' : filter === 'favorites' ? 'Character cards you favorite in Lumiverse appear here.' : search.value ? 'Try another name, creator, or description.' : 'Create or import a character card to add it to your library.'), button('Open character library', () => { void invoke({ kind: 'drawer_tab', id: 'characters' }); })); grid.append(empty);
     }
     // Summary DTOs can omit notes and creator provenance. Read only this page,
     // with one bounded pool, and cache both until a revision/library change.
@@ -556,11 +596,11 @@ export function setup(ctx: SpindleFrontendContext) {
     // Favorites are matched here rather than sent along: a few hundred IDs overflow the server's URL limit.
     const wanted = filter === 'favorites' ? new Set(favorites()) : undefined;
     try {
-      const key = `${params}${wanted ? `|${[...wanted].join(',')}` : ''}`;
+      if (!tagFilter.loaded) { await tagFilter.ready; if (disposed || generation !== request) return; }
+      const indexKey = String(params), key = `${indexKey}|${wanted ? `favorites:${[...wanted].join(',')}` : 'all'}|${tagFilter.key}`;
       if (libraryCache?.key !== key) {
-        const characters: Character[] = [], ids = new Set<string>();
-        if (!wanted || wanted.size) {
-          let read = 0;
+        if (indexCache?.key !== indexKey && (!wanted || wanted.size)) {
+          const characters: Character[] = [], ids = new Set<string>(); let read = 0;
           // Group before slicing pages: the same saved card can be imported on
           // opposite sides of a native page boundary. Only summary data is
           // indexed; full definitions are compared for plausible collisions.
@@ -572,16 +612,19 @@ export function setup(ctx: SpindleFrontendContext) {
             if (!Array.isArray(result.data)) throw new Error('Invalid character index');
             const rows = result.data.filter((c: Character) => c && typeof c.id === 'string' && typeof c.name === 'string');
             let added = 0;
-            for (const character of rows) if (!ids.has(character.id)) { ids.add(character.id); if (!wanted || wanted.has(character.id)) characters.push(character); added++; }
+            for (const character of rows) if (!ids.has(character.id)) { ids.add(character.id); characters.push(character); added++; }
             read += result.data.length;
             const expected = typeof result.total === 'number' && Number.isFinite(result.total) ? result.total : read;
             if (!result.data.length || read >= expected) break;
             if (!added) throw new Error('Character index did not advance');
           }
+          indexCache = { key: indexKey, characters }; tagFilter.learn(characters);
         }
+        const available = indexCache?.key === indexKey ? indexCache.characters.filter(card => !wanted || wanted.has(card.id)) : [];
+        const visible = available.filter(card => !tagFilter.isHidden(card)), characters = visible.filter(card => tagFilter.matches(card));
         const groups = await groupCharacters(characters, id => ctx.characters.get(id), signatures, () => !disposed && generation === request);
         if (disposed || generation !== request) return;
-        libraryCache = { key, groups, cardCount: characters.length };
+        libraryCache = { key, groups, cardCount: characters.length, hiddenCount: available.length - visible.length };
       }
       total = libraryCache.groups.length;
       if (offset >= total) offset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
@@ -590,6 +633,7 @@ export function setup(ctx: SpindleFrontendContext) {
       count.textContent = libraryCache.cardCount === total
         ? `${total} ${filter === 'favorites' ? 'favorite' : 'saved'} character card${total === 1 ? '' : 's'}`
         : `${total} character${total === 1 ? '' : 's'} · ${libraryCache.cardCount} ${filter === 'favorites' ? 'favorite' : 'saved'} cards`;
+      if (libraryCache.hiddenCount) count.textContent += ` · ${libraryCache.hiddenCount} hidden by tags`;
       pageLabel.textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} of ${total}` : '0 character cards';
       paging.hidden = total <= pageSize; previous.disabled = offset === 0; next.disabled = offset + pageSize >= total;
     } catch (error) {
@@ -685,7 +729,21 @@ export function setup(ctx: SpindleFrontendContext) {
     }, 'jb-button jb-primary');
     chat.disabled = !canStartChat;
     if (!canStartChat) localStatus.textContent = 'Starting a chat needs the extension’s Chats permission. You can still read and favorite this card.';
-    const edit = button('Edit card', () => {
+    const editForm = button('Edit card', () => {
+      editForm.disabled = true; localStatus.textContent = '';
+      // Read the card again so the form never starts from an older version.
+      void ctx.characters.get(characterId).then(value => {
+        if (disposed || modal !== current) return;
+        const character = payload(value); if (character.id !== characterId || typeof character.name !== 'string') throw new Error('Wrong character');
+        current.dismiss(); characterCreate.edit(character, () => {
+          // The name may be new, and an edited copy no longer belongs with its identical siblings.
+          void ctx.characters.get(characterId).then(saved => { const card = payload(saved); if (!disposed && typeof card.id === 'string' && typeof card.name === 'string') preview(card as Character); }).catch(() => { if (!disposed) report('Your changes are saved. Open the card again to see them.'); });
+        });
+      }).catch(() => { if (!disposed && modal === current) { editForm.disabled = false; localStatus.textContent = 'Could not read this card to edit it. Please try again.'; } });
+    });
+    const prompt = button('Character prompt', () => { if (settingsWindow.busy()) return; current.dismiss(); openPrompt('prompt', { id: characterId, name }); });
+    prompt.title = 'Set one prompt for every chat with this character';
+    const edit = button('Full editor', () => {
       edit.disabled = true;
       void allowed('characters', 'Edit the character card you opened.').then(async granted => {
         if (disposed || modal !== current) return;
@@ -697,10 +755,11 @@ export function setup(ctx: SpindleFrontendContext) {
       });
     });
     edit.disabled = !ctx.host.surfaces?.list(['modal']).some(s => s.id === 'character_editor' && s.invocable !== false);
-    actions.append(favoriteControl(characterId, { isCurrent: () => modal === current, onDispose: cleanup => { current.onDismiss(cleanup); } }, localStatus), edit);
+    actions.append(favoriteControl(characterId, { isCurrent: () => modal === current, onDispose: cleanup => { current.onDismiss(cleanup); } }, localStatus), editForm, edit, prompt);
+    edit.title = 'Open Lumiverse’s own editor with every field';
     const removal = el('div', 'jb-profile-removal');
     const stopRemoval = mountCharacterDelete(ctx, removal, { id: characterId, name }, () => {
-      libraryCache = undefined; signatures.delete(characterId); notePreviews.delete(characterId);
+      dropLibrary(); signatures.delete(characterId); notePreviews.delete(characterId);
       if (modal === current) current.dismiss();
       if (!disposed) { void loadCharacters(); void loadRecent(); }
     }, actions);
@@ -715,7 +774,7 @@ export function setup(ctx: SpindleFrontendContext) {
       }
       select.value = characterId;
       select.addEventListener('change', () => { const copy = copies.find(copy => copy.id === select.value); if (copy && !disposed && modal === current) openProfile(copy.id, copy.name, copies); });
-      label.append(select); picker.append(label, el('p', '', 'Choose a saved copy to read or use. Each keeps its own chats, favorites and lorebook links.')); current.root.append(picker);
+      label.append(select); picker.append(label, el('p', '', 'Choose a saved copy to read or use. Each keeps its own chats, favorites and lorebook links.'), button('Clean up copies', () => { current.dismiss(); openCleanup(copies); }, 'jb-text-button jb-profile-cleanup')); current.root.append(picker);
     }
     const body = el('div', 'jb-preview-body'); const chatActions = el('div', 'jb-profile-chat-actions');
     chatActions.append(el('p', 'jb-profile-chat-caption', 'Start a conversation'), chat);
@@ -731,6 +790,15 @@ export function setup(ctx: SpindleFrontendContext) {
     const cleanup = mountCharacterProfile(ctx, body, characterId, { controls });
     current.onDismiss(() => { stopHistory(); cleanup(); if (modal === current) modal = undefined; });
   }
+  let cleanupWindow: SpindleModalHandle | undefined;
+  function openCleanup(copies: Character[]) {
+    cleanupWindow?.dismiss();
+    const opened = openCopyCleanup(ctx, { copies, isFavorite: id => favorites().includes(id), onDeleted: id => {
+      dropLibrary(); signatures.delete(id); notePreviews.delete(id);
+      if (!disposed) { void loadCharacters(); void loadRecent(); }
+    } });
+    cleanupWindow = opened; opened.onDismiss(() => { if (cleanupWindow === opened) cleanupWindow = undefined; });
+  }
   function preview(character: Character, copies?: Character[]) {
     openProfile(character.id, character.name, copies);
   }
@@ -739,7 +807,7 @@ export function setup(ctx: SpindleFrontendContext) {
   if (ctx.events?.on) {
     for (const event of ['CHARACTER_CREATED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_LIBRARY_CHANGED', 'CHARACTER_AVATAR_CHANGED', 'jar_bridge:imported'] as const) {
       cleanups.push(ctx.events.on(event, () => {
-        notePreviews.clear(); libraryCache = undefined; signatures.clear(); request++; controller?.abort();
+        notePreviews.clear(); dropLibrary(); signatures.clear(); request++; controller?.abort();
         // New cards sort first, so show them; edits and deletions keep the person's page.
         if (event === 'CHARACTER_CREATED' || event === 'jar_bridge:imported') offset = 0;
         clearTimeout(libraryRefreshTimer);
@@ -780,7 +848,7 @@ export function setup(ctx: SpindleFrontendContext) {
   try { if (consumePersonaSetupHandoff(window.sessionStorage)) void invoke({ kind: 'drawer_tab', id: 'personas' }); }
   catch { /* Storage can be unavailable; ordinary setup still works. */ }
   return () => {
-    disposed = true; clearTimeout(toastTimer); toast?.remove(); request++; recentRequest++; titleRequest++; connectionRequest++; tutorialRequest++; notePreviews.clear(); signatures.clear(); libraryCache = undefined; controller?.abort(); clearTimeout(searchTimer); clearTimeout(libraryRefreshTimer); clearInterval(routeTimer); modal?.dismiss(); glossaryWindow?.dismiss(); createChoice?.dismiss(); waysWindow?.dismiss(); tutorialWindow?.destroy(); cardSetup.destroy(); characterCreate.destroy(); personaCreate.destroy(); customize.destroy(); soundCloud.destroy(); myChats.destroy(); homeBanner.destroy(); cardImport.destroy(); memory.destroy(); promptSettings.destroy(); settingsWindow.destroy();
+    disposed = true; clearTimeout(toastTimer); toast?.remove(); request++; recentRequest++; titleRequest++; connectionRequest++; tutorialRequest++; notePreviews.clear(); signatures.clear(); dropLibrary(); controller?.abort(); clearTimeout(searchTimer); clearTimeout(libraryRefreshTimer); clearInterval(routeTimer); modal?.dismiss(); cleanupWindow?.dismiss(); glossaryWindow?.dismiss(); createChoice?.dismiss(); waysWindow?.dismiss(); tutorialWindow?.destroy(); cardSetup.destroy(); characterCreate.destroy(); personaCreate.destroy(); customize.destroy(); soundCloud.destroy(); myChats.destroy(); homeBanner.destroy(); cardImport.destroy(); memory.destroy(); promptSettings.destroy(); settingsWindow.destroy();
     cleanups.reverse().forEach(cleanup => cleanup()); mounts.forEach(root => root.replaceChildren());
     if (oldView === null) document.documentElement.removeAttribute('data-janitor-bridge-view'); else document.documentElement.setAttribute('data-janitor-bridge-view', oldView);
     chatTools.destroy();

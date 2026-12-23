@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext, SpindleHostSurfaceRef, SpindleGroupedRecentChat, SpindleRecentChat, SpindleRecentChatsQuery } from 'lumiverse-spindle-types';
 import { icon } from './icons';
 import { addChatRowActions } from './chat-row';
+import { createPreferenceList } from './preference-list';
 
 type Summary = { id: string; name: string; message_count: number; created_at: number; updated_at: number; last_message_preview: string; metadata?: Record<string, unknown> };
 type Page<T> = { data: T[]; total: number };
@@ -8,8 +9,10 @@ export interface MyChatsOptions {
   invoke(ref: SpindleHostSurfaceRef, params?: Record<string, string>): Promise<boolean>;
   openCharacter(id: string): void;
   startChat(characterId: string): void | Promise<boolean>;
+  startGroupChat?(members: readonly string[], greeting: string, name: string): Promise<boolean>;
 }
 const PAGE_SIZE = 12;
+const MAX_PINS = 12;
 const MAX_PROFILE_CHARS = 100_000;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
@@ -139,12 +142,16 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
   const searchIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); searchIcon.setAttribute('viewBox', '0 0 24 24'); searchIcon.setAttribute('fill', 'none'); searchIcon.setAttribute('stroke', 'currentColor'); searchIcon.setAttribute('stroke-width', '2'); searchIcon.setAttribute('aria-hidden', 'true');
   const searchPath = document.createElementNS(searchIcon.namespaceURI, 'path'); searchPath.setAttribute('d', 'M21 21l-6-6M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'); searchIcon.append(searchPath); searchLabel.prepend(searchIcon);
   const sort = select('Sort characters'); sort.className = ''; const sortField = el('div', 'jb-mc-sort'); sortField.append(sort); controls.append(searchLabel, sortField);
+  const pins = createPreferenceList(ctx, 'my_chats:pinned', MAX_PINS); let pinRequest = 0;
+  const pinNames = new Map<string, string>();
+  const pinnedHeading = el('h3', 'jb-mc-resume-heading jb-mc-pinned-heading', 'Pinned'); const pinned = el('div', 'jb-mc-resume-grid jb-mc-pinned-grid'); pinnedHeading.hidden = pinned.hidden = true;
+  const pinStatus = el('p', 'jb-mc-status'); pinStatus.setAttribute('role', 'status');
   const resumeHeading = el('h3', 'jb-mc-resume-heading', 'Continue'); const resume = el('div', 'jb-mc-resume-grid');
   const listHeading = el('h3', 'jb-mc-list-heading', 'All chats'); const status = el('div', 'jb-mc-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = el('div', 'jb-mc-character-list'); const pagination = el('div', 'jb-mc-pagination'); const pageLabel = el('span');
   const previous = button('← Previous', () => { offset = Math.max(0, offset - PAGE_SIZE); void load(); });
   const next = button('Next →', () => { offset += PAGE_SIZE; void load(); }); pagination.append(previous, pageLabel, next);
-  main.append(heading, controls, resumeHeading, resume, listHeading, status, list, pagination); root.append(sidebar, main);
+  main.append(heading, controls, pinStatus, pinnedHeading, pinned, resumeHeading, resume, listHeading, status, list, pagination); root.append(sidebar, main);
 
   async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/api/v1${path}`, { credentials: 'same-origin', signal });
@@ -226,6 +233,47 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
       const meta = el('span', 'jb-mc-resume-meta'); addPersona(meta, chat); card.append(meta); resume.append(card);
     }
   }
+  async function togglePin(id: string) {
+    const remove = pins.has(id); pinStatus.textContent = '';
+    try { await (remove ? pins.remove(id) : pins.add(id)); }
+    catch (error) { if (!disposed) pinStatus.textContent = error instanceof Error && error.message === 'limit' ? `You can pin up to ${MAX_PINS} chats. Unpin one first.` : 'Could not save your pinned chats. Please try again.'; return; }
+    if (disposed) return;
+    for (const node of list.querySelectorAll<HTMLButtonElement>('.jb-mc-pin')) { const chatId = node.closest<HTMLElement>('[data-chat-id]')?.dataset.chatId; if (chatId === id) { node.setAttribute('aria-pressed', String(!remove)); node.title = remove ? 'Pin chat' : 'Unpin chat'; node.setAttribute('aria-label', node.getAttribute('aria-label')!.replace(/^(?:Unpin|Pin) chat/, node.title)); } }
+    void renderPinned();
+  }
+  const pinFor = (id: string) => ({ active: () => pins.has(id), toggle: () => togglePin(id) });
+  /** Pins hold only chat IDs. Names and dates are read fresh, so a rename or new message shows here too. */
+  async function renderPinned() {
+    const generation = ++pinRequest, current = () => active && !disposed && generation === pinRequest;
+    await pins.ready; if (!current()) return;
+    const cards = await Promise.all([...pins.items].reverse().map(async id => {
+      try {
+        const response = await fetch(`/api/v1/chats/${encodeURIComponent(id)}?messages=false`, { credentials: 'same-origin' });
+        // The chat was deleted, so its pin goes too.
+        if (response.status === 404) { void pins.remove(id).catch(() => {}); return; }
+        if (!response.ok) throw new Error('read');
+        const chat = record(await response.json()); if (chat.id !== id) throw new Error('Wrong chat');
+        const characterId = text(chat.character_id), chatName = text(chat.name) || 'Untitled chat', isGroup = record(chat.metadata).group === true;
+        let name = chatName;
+        if (!isGroup && characterId) {
+          if (!pinNames.has(characterId)) { try { pinNames.set(characterId, text(record(await ctx.characters.get(characterId)).name)); } catch { /* The chat's own name still identifies it. */ } }
+          name = pinNames.get(characterId) || chatName;
+        }
+        return { id, characterId, name, chatName, updated: chat.updated_at };
+      } catch { return { id, characterId: '', name: 'Pinned chat', chatName: 'Its details could not be loaded.', updated: 0 }; }
+    }));
+    if (!current()) return;
+    const focused = pinned.contains(document.activeElement);
+    const nodes = cards.flatMap(card => {
+      if (!card) return [];
+      const item = el('article', 'jb-mc-pinned-card'), open = button('', () => openChat(card.id), 'jb-mc-resume-card'); open.setAttribute('aria-label', `Continue ${card.name}: ${card.chatName}`);
+      open.append(avatar(card.characterId, null, card.name, 'jb-mc-resume-avatar'), el('strong', 'jb-mc-resume-name', card.name), el('time', 'jb-mc-resume-date', dateLabel(card.updated)), el('p', 'jb-mc-resume-preview', card.name === card.chatName ? 'Group chat' : card.chatName));
+      const unpin = button('', () => { unpin.disabled = true; void togglePin(card.id).finally(() => { unpin.disabled = false; }); }, 'jb-mc-row-action jb-mc-pin jb-mc-unpin'); unpin.append(icon('pin')); unpin.title = 'Unpin chat'; unpin.setAttribute('aria-pressed', 'true'); unpin.setAttribute('aria-label', `Unpin chat: ${card.chatName}`);
+      item.append(open, unpin); return [item];
+    });
+    pinned.replaceChildren(...nodes); pinnedHeading.hidden = pinned.hidden = !nodes.length;
+    if (focused) (pinned.querySelector<HTMLElement>('button') ?? search).focus({ preventScroll: true });
+  }
   function rowKey(row: SpindleGroupedRecentChat) { return row.is_group ? `group:${row.latest_chat_id}` : `character:${row.character_id}`; }
   function renderRows(rows: SpindleGroupedRecentChat[]) {
     const oldViews = new Map(rowViews); rowViews.clear(); const nodes: HTMLElement[] = [];
@@ -269,21 +317,28 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
     if (row.is_group) {
       let groupReads = 0;
       const editing = () => !!body.querySelector('.jb-mc-conversation-editor:not([hidden])');
+      const members = Array.isArray(row.group_character_ids) ? row.group_character_ids.filter(id => text(id)) : [];
+      const startGroup = options.startGroupChat && members.length > 1 ? button('＋ Start new group chat', () => {
+        if (!current() || startGroup!.disabled) return; startGroup!.disabled = true;
+        void options.startGroupChat!(members, row.character_id, text(row.group_name) || text(row.latest_chat_name)).catch(() => false).then(ok => {
+          startGroup!.disabled = false; if (!ok && current()) status.textContent = 'Could not start the group chat. Check the extension’s Chats permission, then refresh before trying again.';
+        });
+      }, 'jb-button jb-primary jb-mc-start-group') : undefined;
       const renderGroup = (chats: Array<{ id: string; name: string; updated_at: number }>) => {
         const cards = chats.map(chat => {
           const card = el('article', 'jb-mc-conversation-card'); card.dataset.chatId = chat.id;
           const open = button('', () => openChat(chat.id), 'jb-mc-conversation-open'); const label = () => open.setAttribute('aria-label', chats.length > 1 ? `Continue ${chat.name}` : 'Continue group chat'); label();
           const title = el('strong', 'jb-mc-conversation-name', chat.name); open.append(el('time', 'jb-mc-conversation-date', dateLabel(chat.updated_at)), title); card.append(open);
-          addChatRowActions(ctx, card, chat, { current,
+          addChatRowActions(ctx, card, chat, { current, pin: pinFor(chat.id),
             renamed(name) { chat.name = name; title.textContent = name; label(); void load(true); },
             deleted() { void load(); }, refresh: () => { void load(); }, closed: resumeRefresh });
           return card;
         });
-        body.replaceChildren(el('p', 'jb-mc-status', chats.length > 1 ? 'These are Lumiverse group conversations.' : 'This is a Lumiverse group conversation.'), ...cards);
+        body.replaceChildren(el('p', 'jb-mc-status', chats.length > 1 ? 'These are Lumiverse group conversations.' : 'This is a Lumiverse group conversation.'), ...(startGroup ? [startGroup] : []), ...cards);
       };
       const latest = () => ({ id: row.latest_chat_id, name: text(row.latest_chat_name) || 'Group chat', updated_at: row.updated_at });
       const readGroup = async () => {
-        const read = ++groupReads, members = Array.isArray(row.group_character_ids) ? row.group_character_ids.filter(id => text(id)) : [];
+        const read = ++groupReads;
         // The grouped row names only its newest chat; read the others when it counts more than one.
         let chats = [latest()], failed = false;
         if (members.length && count(row.chat_count) > 1) {
@@ -382,7 +437,7 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
           const meta = el('span', 'jb-mc-conversation-meta'); meta.append(el('time', 'jb-mc-conversation-date', dateLabel(chat.updated_at))); addPersona(meta, chat);
             const messageCount = count(chat.message_count); const messages = el('span', 'jb-mc-conversation-count'); messages.title = `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}`; messages.setAttribute('aria-label', messages.title); messages.append(icon('new-chat'), String(messageCount));
             open.append(meta, el('strong', 'jb-mc-conversation-name', text(chat.name) || 'Untitled chat'), el('p', 'jb-mc-conversation-preview', plain(chat.last_message_preview) || 'No messages yet.'), messages); card.append(open);
-            addChatRowActions(ctx, card, chat, { current,
+            addChatRowActions(ctx, card, chat, { current, pin: pinFor(chat.id),
               renamed(name) { reloads++; chat.name = name; renderConversations(); void load(true); },
               deleted() { reloads++; const index = chats.findIndex(item => item.id === chat.id); if (index >= 0) chats.splice(index, 1); renderConversations(); void load(true); },
               refresh: () => { void load(); }, closed: resumeRefresh });
@@ -439,7 +494,7 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
       Promise.resolve().then(() => { if (!current()) throw new Error('Inactive view'); return readGrouped(options, abort.signal); }),
       Promise.resolve().then(() => { if (!current()) throw new Error('Inactive view'); return readRecent(abort.signal); }),
     ]);
-    if (!current()) return; root.setAttribute('aria-busy', 'false'); status.replaceChildren();
+    if (!current()) return; root.setAttribute('aria-busy', 'false'); status.replaceChildren(); void renderPinned();
     const [grouped, recent] = results;
     if (recent.status === 'fulfilled' && Array.isArray(recent.value.data)) {
       chatTotal = count(recent.value.total); const rows = recent.value.data.filter(row => text(record(row).id)).slice(0, 3); renderResume(rows);
@@ -469,7 +524,7 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
   }
   function resumeRefresh() { if (detailStale) { detailStale = false; reloadDetail?.(); } if (refreshPending) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); } }
   if (ctx.events?.on) for (const event of ['CHAT_CREATED', 'CHAT_CHANGED', 'CHAT_DELETED', 'MESSAGE_SENT', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_AVATAR_CHANGED', 'PERSONA_CHANGED', 'jar_bridge:imported', 'jar_bridge:chat_imported']) {
-    cleanups.push(ctx.events.on(event, () => { if (event.startsWith('PERSONA_')) { personaNames.clear(); personasStale = true; } clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); }));
+    cleanups.push(ctx.events.on(event, () => { if (event.startsWith('PERSONA_')) { personaNames.clear(); personasStale = true; } if (event.startsWith('CHARACTER_')) pinNames.clear(); clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); }));
   }
   return {
     root,
@@ -479,6 +534,6 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
       void load(); },
     deactivate() { active = false; root.hidden = true; request++; pageAbort?.abort(); stopDetail(); clearTimeout(searchTimer); clearTimeout(refreshTimer); root.removeAttribute('aria-busy'); },
     refresh, setSearch,
-    destroy() { if (disposed) return; disposed = true; active = false; request++; pageAbort?.abort(); stopDetail(); clearTimeout(searchTimer); clearTimeout(refreshTimer); cleanups.reverse().forEach(cleanup => cleanup()); root.remove(); },
+    destroy() { if (disposed) return; disposed = true; active = false; request++; pageAbort?.abort(); stopDetail(); clearTimeout(searchTimer); clearTimeout(refreshTimer); pins.destroy(); cleanups.reverse().forEach(cleanup => cleanup()); root.remove(); },
   };
 }
