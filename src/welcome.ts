@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleModalHandle } from 'lumiverse-spindle-types';
 
 /** The host adds the extension namespace and authenticated user scope. */
@@ -39,7 +40,7 @@ export function createWelcome(ctx: SpindleFrontendContext, options: WelcomeOptio
     let modal: SpindleModalHandle;
     try { modal = ctx.ui.showModal({ title: 'Welcome to Janiverse', width: 560, maxHeight: 720 }); } catch { return false; }
     const session: Session = { modal, closed: false, busy: false, acknowledgeOnClose: true }; current = session;
-    modal.root.classList.add('jb-welcome'); modal.root.setAttribute('role', 'dialog'); modal.root.setAttribute('aria-label', 'Welcome to Janiverse');
+    modal.root.classList.add('jb-welcome'); manageDialog(modal, 'Welcome to Janiverse', () => !session.busy);
     const lead = element('p', 'jb-welcome-lead', 'A familiar way to use Lumiverse.');
     const steps = element('ul', 'jb-welcome-steps');
     for (const text of ['Janiverse Home has your characters, My Chats and a short setup checklist: connect your AI, then add a card.', 'Coming from JanitorAI? “Where did it go?” finds familiar features by their old names.', 'Guides for everything else are in Help.']) steps.append(element('li', '', text));

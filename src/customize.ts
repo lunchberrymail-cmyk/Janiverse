@@ -16,7 +16,8 @@ export function createCustomize(ctx: SpindleFrontendContext, navigation: Navigat
     const activeChatId = ctx.getActiveChat()?.chatId;
     if (!activeChatId) return;
     const chatId: string = activeChatId;
-    const mobile = document.defaultView?.matchMedia?.('(max-width: 767px)').matches === true;
+    // Must match Lumiverse's own mobile check, or a background is saved where this device never shows it.
+    const view = document.defaultView, mobile = view?.matchMedia?.('(pointer: coarse)').matches === true || (view?.innerWidth ?? Infinity) <= 600;
     close?.();
     const abort = new AbortController(), streaming = createStreamingSettings(ctx);
     let closed = false, busy = false, writing = false, finishAfterWrite = false, collapsed = false, needsReload = false, resetText = false, snapshot: CustomizeSnapshot | undefined;
@@ -41,7 +42,8 @@ export function createCustomize(ctx: SpindleFrontendContext, navigation: Navigat
     const options = section('Options');
     const streamLabel = el('label', 'jb-customize-toggle-row');
     const streamCopy = el('span'); streamCopy.append(el('span', '', 'Text streaming'));
-    const streamHint = el('small', '', 'Determines if text comes all at once or bit by bit. Turning this off may improve performance.'); streamCopy.append(streamHint);
+    const streamDescription = 'Determines if text comes all at once or bit by bit. Turning this off may improve performance.';
+    const streamHint = el('small', '', streamDescription); streamCopy.append(streamHint);
     const stream = el('input', 'jb-customize-switch'); stream.type = 'checkbox'; stream.setAttribute('aria-label', 'Text streaming'); stream.disabled = true; stream.addEventListener('change', update);
     streamLabel.append(streamCopy, stream); options.append(streamLabel, el('p', 'jb-customize-note', 'Auto-scroll follows replies when you’re at the bottom. Scroll up to pause it.'));
     const background = section('Background image');
@@ -73,7 +75,7 @@ export function createCustomize(ctx: SpindleFrontendContext, navigation: Navigat
       number.addEventListener('input', () => { if (number.value !== '' && number.validity.valid) input.value = number.value; preview(); update(); });
       return { input, number, get: () => Number(number.value), set(value: number) { input.value = number.value = String(value); }, valid: () => number.value !== '' && number.validity.valid };
     }
-    const opacity = range(background, 'Background opacity', 0, 100, 10, '%');
+    const opacity = range(background, 'Background opacity', 0, 100, 30, '%');
     const blur = range(background, 'Background blur', 0, 8, 0, 'px', .1);
     const text = section('Text settings');
     const sample = el('div', 'jb-customize-preview'); const sampleTitle = el('div', 'jb-customize-preview-title', 'PREVIEW');
@@ -133,7 +135,7 @@ export function createCustomize(ctx: SpindleFrontendContext, navigation: Navigat
       if (!current()) return;
       if (results[0].status === 'fulfilled') { snapshot = results[0].value; fillAppearance(snapshot.appearance); opacity.set(Math.round(snapshot.wallpaper.opacity * 100)); blur.set(snapshot.wallpaper.blur); pendingFile = undefined; removeBackground = false; resetText = needsReload = false; revokePreview(); appearanceNotice.hidden = snapshot.appearanceEnabled; appearanceNotice.textContent = 'This saved text style is disabled in Lumiverse. Saving text changes enables it again.'; message(snapshot.canEditBackground ? 'Changes preview here. Save when you’re happy.' : 'Enable Janiverse’s Chats permission to change this chat’s background.'); }
       else { snapshot = undefined; message(results[0].reason instanceof Error ? results[0].reason.message : 'Could not load customization. Reload to try again.', 'error'); }
-      if (results[1].status === 'fulfilled') { canStream = results[1].value.available; initialStreaming = results[1].value.enabled; stream.checked = initialStreaming; if (!canStream) streamHint.textContent = results[1].value.reason || 'Choose a native prompt preset in Settings to control streaming.'; }
+      if (results[1].status === 'fulfilled') { canStream = results[1].value.available; initialStreaming = results[1].value.enabled; stream.checked = initialStreaming; streamHint.textContent = canStream ? streamDescription : results[1].value.reason || 'Choose a native prompt preset in Settings to control streaming.'; }
       else { canStream = false; streamHint.textContent = 'Streaming settings could not be loaded. Reload saved settings to try again.'; }
       busy = false; update();
     }

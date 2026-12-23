@@ -83,3 +83,12 @@ test('every guide step keeps its labels balanced', () => {
   }
   expect(featureTutorials.presets.scenes[2].instruction).toContain('**Samplers**');
 });
+
+test('the guide ring follows Lumiverse’s interface scale', () => {
+  document.documentElement.style.setProperty('--lumiverse-ui-scale', '2');
+  const target = place(document.createElement('button'), { left: 200, top: 100, width: 80, height: 40 }); target.textContent = 'Create'; document.body.append(target);
+  document.elementFromPoint = () => target;
+  const pointer = createGuidePointer(); pointer.write(document.createElement('p'), 'Choose **Create**.');
+  const ring = document.querySelector<HTMLElement>('.jb-guide-ring')!;
+  expect([ring.style.left, ring.style.top, ring.style.width, ring.style.height]).toEqual(['96px', '46px', '48px', '28px']); pointer.clear();
+});

@@ -21,7 +21,7 @@ export const fontFamilies: Record<string, string> = {
   'Trebuchet MS': '"Trebuchet MS", Arial, sans-serif',
 };
 export const defaultAppearance: Appearance = { fontSize: 15, fontFamily: 'Default', colors: { text: '#e4e3e7', italic: '#d3d0da', bold: '#efedf2', code: '#d2b7ea', dialogue: '#e4e3e7', edited: '#b39acb' } };
-const defaultWallpaper: WallpaperSettings = { global: null, opacity: .1, blur: 0, fit: 'cover' };
+const defaultWallpaper: WallpaperSettings = { global: null, opacity: .3, blur: 0, fit: 'cover' };
 const marker = 'janitor-bridge-appearance:v1';
 function rec(value: unknown): Json { return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {}; }
 function abortIfNeeded(signal?: AbortSignal) { if (signal?.aborted) throw new DOMException('Closed', 'AbortError'); }

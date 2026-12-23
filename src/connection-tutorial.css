@@ -33,7 +33,13 @@
 .jb-api-guide-help p { margin: 8px 0; color: #c4b7cf; }
 .jb-api-guide-preference { font-size: 11px; color: #ccb8d6; }
 .jb-api-guide [hidden], .jb-api-guide[hidden] { display: none !important; }
-.jb-api-guide-fallback { position: fixed; z-index: 10000; bottom: 12px; left: 12px; width: min(360px, calc(100vw - 24px)); max-height: 70dvh; border: 1px solid #ab8ac16b; border-radius: 10px; box-shadow: 0 8px 30px #0006; }
+.jb-api-guide-fallback { position: fixed; z-index: 10012; bottom: 12px; left: 12px; width: min(360px, calc(100vw - 24px)); max-height: 70dvh; border: 1px solid #ab8ac16b; border-radius: 10px; box-shadow: 0 8px 30px #0006; }
+/* A drawer docked on the left keeps its tabs on its right edge. */
+@media (min-width: 601px) {
+  [class*="_wrapperLeft_"] [data-lumiverse-surface="viewport-drawer"]:has(.jb-api-guide:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto; }
+  [class*="_wrapperLeft_"] [data-lumiverse-surface="viewport-drawer"]:has(.jb-api-guide:not([hidden])) > [data-spindle-mount="sidebar"] { grid-column: 2; }
+  [class*="_wrapperLeft_"] [data-lumiverse-surface="viewport-drawer"]:has(.jb-api-guide:not([hidden])) > :has([data-spindle-mount="drawer_header_actions"]), [class*="_wrapperLeft_"] .jb-api-guide { grid-column: 1; }
+}
 @media (max-width: 600px) {
   [data-lumiverse-surface="viewport-drawer"]:has(.jb-api-guide:not([hidden])) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   [data-lumiverse-surface="viewport-drawer"]:has(.jb-api-guide:not([hidden])) > [data-spindle-mount="sidebar"] { grid-column: 1; grid-row: 1; }

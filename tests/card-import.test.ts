@@ -147,3 +147,15 @@ test('refresh callback failures cannot turn successful imports into retryable er
   importer.destroy(); importer = createCardImport(ctx, { onImported: () => { throw new Error('refresh unavailable'); } }); importer.open(); choose([file()]); await run();
   expect(rows()[0].dataset.importState).toBe('success'); expect(button('Import').disabled).toBe(true); expect(button('Retry failed').hidden).toBe(true); expect(requests).toHaveLength(1);
 });
+
+test('a busy host keeps every waiting card queued instead of marking it failed or uncertain', async () => {
+  choose([file('a.json'), file('b.json')]); respond = async () => json({ error: 'Too many archive uploads in progress. Try again shortly.' }, 429);
+  await run(); expect(requests).toHaveLength(1); expect(rows().map(row => row.dataset.importState)).toEqual(['queued', 'queued']); expect(root().textContent).toContain('Lumiverse is busy');
+  respond = async () => json({ character: { id: 'x', name: 'x' } }); await run(); expect(rows().map(row => row.dataset.importState)).toEqual(['success', 'success']);
+});
+
+test('opening a finished card is unavailable while other cards are still importing', async () => {
+  choose([file('a.json'), file('b.json')]); let count = 0, signal: AbortSignal | null | undefined;
+  respond = async (_url, init) => { if (++count === 1) return json({ character: { id: 'a', name: 'A' } }); signal = init.signal; return new Promise(() => {}); };
+  await run(); const view = button('Open character'); expect(view.disabled).toBe(true); view.click(); await settle(); expect(signal?.aborted).toBe(false);
+});

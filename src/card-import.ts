@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleModalHandle } from 'lumiverse-spindle-types';
 import { icon } from './icons';
 import type { ImportGuideAttachment } from './import-tutorial';
@@ -43,11 +44,15 @@ export function createCardImport(ctx: SpindleFrontendContext, options: Options =
   function open(guide?: ImportGuideAttachment) {
     if (disposed) return;
     active?.modal.dismiss();
-    const modal = ctx.ui.showModal({ title: 'Import character', width: 680, maxHeight: 820 });
+    const modal = ctx.ui.showModal({ title: 'Import character', width: 680, maxHeight: 820, persistent: true });
     const session: Session = { modal, abort: new AbortController(), closed: false }; active = session;
     const current = () => !disposed && active === session && !session.closed;
     modal.onDismiss(() => { session.closed = true; session.abort.abort(); if (active === session) active = undefined; try { guide?.dismiss(); } catch { /* Guidance cannot interrupt importer cleanup. */ } });
     modal.root.classList.add('jb-settings', 'jb-card-import');
+    manageDialog(modal, 'Import character', () => {
+      if (!running && !starting && !queue.some(item => item.state !== 'success')) return true;
+      message('Your queue is still here. Choose Close to discard it.', 'warning'); return false;
+    });
     const suffix = `jb-import-${++serial}`;
     let queue: Item[] = [], running = false, starting = false, attemptedPermission = false;
     const controls: Array<HTMLButtonElement | HTMLInputElement> = [];
@@ -120,12 +125,13 @@ export function createCardImport(ctx: SpindleFrontendContext, options: Options =
         const itemStatus = item.state === 'queued' ? 'Ready to import' : item.state === 'importing' ? 'Importing…' : item.state === 'success' ? 'Imported to your library' : item.message || 'Could not import';
         info.append(el('span', 'jb-import-item-status', itemStatus));
         const rowActions = el('div', 'jb-import-item-actions');
-        if (item.character && options.openCharacter) rowActions.append(button('Open character', () => { const id = item.character!.id; modal.dismiss(); options.openCharacter?.(id); }, 'jb-settings-link'));
+        // Leaving closes this window, which would cancel the cards still waiting.
+        if (item.character && options.openCharacter) { const view = button('Open character', () => { if (running || starting) return; const id = item.character!.id; modal.dismiss(); options.openCharacter?.(id); }, 'jb-settings-link'); view.disabled = running || starting; rowActions.append(view); }
         if (item.state === 'uncertain') { const check = button('Retry after checking', () => { if (running || starting) return; item.state = 'queued'; item.message = undefined; render(); message('Ready to retry. Choose Import after checking your library.'); }, 'jb-settings-link'); check.disabled = running || starting; rowActions.append(check); }
         const remove = button('Remove', () => { if (running || starting) return; queue = queue.filter(other => other !== item); render(); }, 'jb-import-remove'); remove.setAttribute('aria-label', `Remove ${item.label}`); remove.disabled = running || starting; rowActions.append(remove);
         row.append(thumb, info, rowActions); list.append(row);
       }
-      controls.forEach(control => control.disabled = running || starting);
+      controls.forEach(control => control.disabled = running || starting); library.disabled = running || starting;
       importButton.disabled = running || starting || !queue.some(item => item.state === 'queued');
       importButton.textContent = running ? 'Importing…' : 'Import';
       retry.hidden = !queue.some(item => item.state === 'error'); retry.disabled = running || starting;
@@ -201,6 +207,11 @@ export function createCardImport(ctx: SpindleFrontendContext, options: Options =
           try { result = record(await response.json()); }
           catch { if (!current()) return; item.state = 'uncertain'; item.message = 'The result could not be confirmed. Check your library before retrying.'; failed++; render(); continue; }
           if (!current()) return;
+          if (response.status === 429) {
+            // The host refuses before reading the card, so nothing was created and the rest would be refused too.
+            item.state = 'queued'; item.message = undefined; render();
+            message(`${imported ? `${imported} imported. ` : ''}Lumiverse is busy with another upload. Wait a moment, then choose Import to continue.`, 'warning'); return;
+          }
           if (!response.ok) {
             const beforeCreate = item.kind === 'file' && (['file_too_large', 'archive_decompresses_too_large', 'invalid_archive', 'invalid_card', 'unsupported_format'].includes(String(result.code)) || preCreateErrors.has(String(result.error)));
             // Imports are not transactional: image/module work can fail after

@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext, SpindleHostSurfaceRef, SpindleModalHandle } from 'lumiverse-spindle-types';
 import { lunchPicks } from './lunch-picks';
 import { icon } from './icons';
+import { restoreFocus } from './dialog';
 import type { TutorialFeature } from './feature-tutorials';
 
 export type GuideView = 'start' | 'lumiverse' | 'generation' | 'story' | 'extensions';
@@ -54,11 +55,13 @@ export function createChatTools(ctx: SpindleFrontendContext, options: Options) {
       viewButtons.set(value, button); tabs.append(button);
     }
     const actionStatus = node('p', 'jb-chat-guide-status'); actionStatus.setAttribute('role', 'status'); actionStatus.setAttribute('aria-live', 'polite');
-    function actionButton(title: string, action: () => void | boolean | Promise<void | boolean>, needsChat = false) {
+    function actionButton(title: string, action: () => void | boolean | Promise<void | boolean>, needsChat = false, closeFirst = false) {
       const button = node('button', 'jb-button', title); button.type = 'button'; button.disabled = needsChat && !ctx.getActiveChat()?.chatId;
       if (button.disabled) button.title = 'Open a chat first.';
       button.addEventListener('click', () => {
         if (!active() || button.disabled) return;
+        // Lumiverse allows two extension windows at once. Tools that open their own need Help out of the way.
+        if (closeFirst) { current.dismiss(); void Promise.resolve().then(action).catch(() => {}); return; }
         button.disabled = true; actionStatus.textContent = '';
         void Promise.resolve().then(() => active() ? action() : false).then(opened => {
           if (!active()) return;
@@ -74,10 +77,10 @@ export function createChatTools(ctx: SpindleFrontendContext, options: Options) {
     if (options.openTutorial) {
       row(start, 'Connect your AI', 'Add a provider, key and model in Connections.', 'API connection guide', guide('connections'));
       row(start, 'Bring your cards', 'Import JanitorAI card files or links.', 'Card import guide', guide('import'));
-      row(start, 'Bring old chats', 'Old conversations come over with the JAR Bridge extension.', 'Old chat import guide', guide('history'));
+      row(start, 'Bring old chats', 'Old conversations come over with the JAR Bridge extension.', 'Old chat import guide', guide('history'), false, true);
     }
-    if (options.openPersonaCreate) row(start, 'Your persona', 'Who you play as in your chats.', 'Create a persona', options.openPersonaCreate);
-    if (options.openLumiverseWays) row(start, 'Use Lumiverse on its own', 'Learn where each Janiverse tool lives in plain Lumiverse, so you can keep going without Janiverse.', 'Show the list', options.openLumiverseWays);
+    if (options.openPersonaCreate) row(start, 'Your persona', 'Who you play as in your chats.', 'Create a persona', options.openPersonaCreate, false, true);
+    if (options.openLumiverseWays) row(start, 'Use Lumiverse on its own', 'Learn where each Janiverse tool lives in plain Lumiverse, so you can keep going without Janiverse.', 'Show the list', options.openLumiverseWays, false, true);
     native.append(node('p', 'jb-chat-guide-location', 'Look for these icons in the toolbar above your message box.'));
     const tips = node('div', 'jb-toolbar-tips');
     for (const [picture, title, detail, location] of [
@@ -92,9 +95,9 @@ export function createChatTools(ctx: SpindleFrontendContext, options: Options) {
     const editing = node('p', 'jb-chat-guide-editing'); editing.append(node('span', '', 'On a message:'), icon('edit'), node('span', '', 'Edit'), icon('trash'), node('span', '', 'Remove'));
     native.append(tips, editing);
     native.append(node('p', 'jb-settings-help', 'Missing an icon? Open Customize composer (sliders) above the message box to show hidden actions.'));
-    function row(target: HTMLElement, title: string, detail: string, label: string, action: () => void | boolean | Promise<void | boolean>, needsChat = false) {
+    function row(target: HTMLElement, title: string, detail: string, label: string, action: () => void | boolean | Promise<void | boolean>, needsChat = false, closeFirst = false) {
       const row = node('div', 'jb-chat-help-row'), text = node('div'); text.append(node('h4', '', title), node('p', '', detail));
-      row.append(text, actionButton(label, action, needsChat)); target.append(row);
+      row.append(text, actionButton(label, action, needsChat, closeFirst)); target.append(row);
     }
     const settingsPath = node('p', 'jb-chat-guide-location'); settingsPath.append(icon('menu'), node('span', '', 'Chat menu → Generation settings'));
     const samplerTerms = node('dl', 'jb-sampler-terms');
@@ -168,7 +171,7 @@ export function createChatTools(ctx: SpindleFrontendContext, options: Options) {
     current.onDismiss(() => {
       root.removeEventListener('keydown', keys);
       if (modal === current) { modal = undefined; selectView = undefined; }
-      if (!disposed && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      if (!disposed) restoreFocus(root, previousFocus);
     });
   }
   return { openHelp, destroy() {

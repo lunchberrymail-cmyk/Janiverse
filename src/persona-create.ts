@@ -1,7 +1,8 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleModalHandle } from 'lumiverse-spindle-types';
 import { saveLibrary, LibrarySaveError } from './library-client';
 
-type Options = { openPersonas: () => Promise<boolean>; finishSetup: () => void; nativeWay?: (target: HTMLElement, close: () => void) => void };
+type Options = { openPersonas: () => Promise<boolean>; finishSetup: () => void; nativeWay?: (target: HTMLElement, close: () => void | boolean) => void };
 type Session = { modal: SpindleModalHandle; abort: AbortController; closed: boolean };
 const handoffKey = 'janiverse:persona-setup-handoff';
 
@@ -28,11 +29,14 @@ export function createPersonaCreate(ctx: SpindleFrontendContext, options: Option
   function open() {
     if (disposed) return;
     if (active && !active.closed) { active.modal.root.querySelector<HTMLInputElement>('input')?.focus(); return; }
-    const modal = ctx.ui.showModal({ title: 'Create a persona', width: 680, maxHeight: 940 });
+    const modal = ctx.ui.showModal({ title: 'Create a persona', width: 680, maxHeight: 940, persistent: true });
     const session: Session = { modal, abort: new AbortController(), closed: false }; active = session;
     const current = () => !disposed && active === session && !session.closed;
     modal.onDismiss(() => { session.closed = true; session.abort.abort(); if (active === session) active = undefined; });
     modal.root.classList.add('jb-settings', 'jb-persona-create');
+    let leaving = false;
+    const hasDraft = () => !saved && [...modal.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('fieldset input, fieldset textarea')].some(input => !!input.value.trim());
+    manageDialog(modal, 'Create a persona', () => { if (!busy && !hasDraft()) return true; if (!busy) message('Your draft is still here. Choose Cancel to discard it.', 'warning'); return false; });
     const prefix = `jb-persona-${++serial}`;
     let busy = false, permissionAttempted = false, uncertain = false, saved = false;
     const intro = el('div', 'jb-persona-intro');
@@ -100,14 +104,16 @@ export function createPersonaCreate(ctx: SpindleFrontendContext, options: Option
       try { options.finishSetup(); }
       catch { message('Reload Janiverse and check Personas before creating this persona again.', 'warning'); }
     }, 'jb-settings-link'); check.hidden = true;
-    modal.root.append(intro, form, status, enable, success, manage, check, actions);
-    options.nativeWay?.(modal.root, () => modal.dismiss());
+    const again = button('I checked, let me try again', () => { if (!uncertain) return; uncertain = false; sync(); message('Your draft is unlocked. Create it again only if it is not in Personas.', 'warning'); }, 'jb-settings-link'); again.hidden = true;
+    modal.root.append(intro, form, status, enable, success, manage, check, again, actions);
+    options.nativeWay?.(modal.root, () => { if (busy || hasDraft() && !leaving) { leaving = !busy; return false; } modal.dismiss(); });
+    form.addEventListener('input', () => { leaving = false; });
     function sync() {
       fields.disabled = busy || saved || uncertain; create.disabled = busy || saved || uncertain;
       cancel.disabled = busy; manage.disabled = busy; enable.disabled = busy;
       useExample.disabled = !!name.input.value.trim() && !!description.input.value.trim();
       form.setAttribute('aria-busy', String(busy));
-      form.hidden = saved; actions.hidden = saved; success.hidden = !saved; manage.hidden = saved || uncertain; check.hidden = !uncertain;
+      form.hidden = saved; actions.hidden = saved; success.hidden = !saved; manage.hidden = saved || uncertain; check.hidden = again.hidden = !uncertain;
       if (saved || uncertain) enable.hidden = true;
     }
     async function permission(request = false) {
@@ -115,7 +121,7 @@ export function createPersonaCreate(ctx: SpindleFrontendContext, options: Option
         let granted = await ctx.permissions.getGranted(); if (!current()) return false;
         if (!granted.includes('personas') && request) {
           permissionAttempted = true;
-          await ctx.permissions.request(['personas'], { reason: 'Save the persona you create in your Lumiverse library.' });
+          try { await ctx.permissions.request(['personas'], { reason: 'Save the persona you create in your Lumiverse library.' }); } catch { /* Declined; the check below says so. */ }
           if (!current()) return false;
           granted = await ctx.permissions.getGranted(); if (!current()) return false;
         }

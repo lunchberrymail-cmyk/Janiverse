@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleModalHandle } from 'lumiverse-spindle-types';
 
 type Options = { openForm(): void; openEditor(): void | boolean | Promise<void | boolean> };
@@ -9,7 +10,7 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''
 export function openCharacterChoice(ctx: SpindleFrontendContext, options: Options): SpindleModalHandle {
   const modal = ctx.ui.showModal({ title: 'Create a character', width: 620, maxHeight: 640 });
   const root = modal.root; root.classList.add('jb-settings', 'jb-character-choice'); root.setAttribute('aria-label', 'Choose how to create a character');
-  let closed = false; modal.onDismiss(() => { closed = true; });
+  let closed = false; modal.onDismiss(() => { closed = true; }); manageDialog(modal, 'Create a character');
   const status = make('p', 'jb-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = make('div', 'jb-character-choice-list');
   function option(title: string, detail: string, label: string, run: () => void | boolean | Promise<void | boolean>, primary = false) {

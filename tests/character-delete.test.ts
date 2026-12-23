@@ -54,3 +54,8 @@ test('granting the Characters permission when asked continues the confirmed dele
  button('Delete card').click(); button('Delete this copy').click(); await settle();
  expect(calls.filter(call=>call.method==='DELETE')).toHaveLength(1); expect(completed).toBe(1);
 });
+test('a request the host never received is sent again under the same operation, once',async()=>{
+ let lost=true; response=async(url,options)=>{if(options.method==='DELETE'){if(lost){lost=false;throw new Error('Offline');}return {ok:true,status:200,json:async()=>operation(url)};}return {ok:false,status:404,json:async()=>({})};};
+ button('Delete card').click(); button('Delete this copy').click(); await settle();
+ const sent=calls.filter(call=>call.method==='DELETE'); expect(sent).toHaveLength(2); expect(sent[1].url).toBe(sent[0].url); expect(completed).toBe(1);
+});

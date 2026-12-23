@@ -760,3 +760,28 @@ test('refresh preserves a name-only draft instead of reloading its saved name', 
   change('prompt-name', 'Unsaved name'); session.refresh(); await settle();
   expect(input('prompt-name').value).toBe('Unsaved name'); expect(root.textContent).toContain('unsaved prompt and generation settings are still here'); session.destroy();
 });
+
+test('enabling permissions keeps the unsaved prompt', async () => {
+  await start(); await choose('prompt-source', 'custom'); change('global-prompt', 'LONG DRAFT'); grants = []; await save();
+  button('Enable permissions').click(); await settle(); expect(input('global-prompt').value).toBe('LONG DRAFT');
+});
+
+test('switching to a saved preset and back returns to this chat’s own prompt', async () => {
+  await start(); await choose('prompt-source', 'custom'); change('prompt-name', 'Mine'); change('global-prompt', 'MY PROMPT'); await save();
+  await start(); await choose('prompt-source', 'preset'); await choose('prompt-source', 'custom');
+  expect(input('prompt-name').value).toBe('Mine'); expect(input('global-prompt').value).toBe('MY PROMPT');
+});
+
+test('saving an unchanged prompt reused from another chat makes no duplicate', async () => {
+  await start(); await choose('prompt-source', 'custom'); change('prompt-name', 'Mine'); change('global-prompt', 'MY PROMPT'); await save();
+  presets.get('copy-1')!.metadata._janitor_bridge.scope = 'chat:other';
+  await start(); await save(); expect(count).toBe(1);
+});
+
+test('a Janiverse copy drops the Prompt Stash link so edits never reach the original preset', async () => {
+  const original = presets.get('native-default')!; original.prompt_order.forEach((item: any) => { item.stashId = 'shared'; });
+  const before = structuredClone(original); selectedId = 'native-default'; connection.preset_id = 'native-default'; inherited = null;
+  await start(); change('global-prompt', 'MY EDIT'); await save();
+  const copied = presets.get('copy-1')!; expect(copied.prompt_order.length).toBeGreaterThan(0); expect(copied.prompt_order.some((item: any) => 'stashId' in item)).toBe(false);
+  expect(presets.get('native-default')).toEqual(before);
+});

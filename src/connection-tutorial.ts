@@ -86,7 +86,8 @@ export function openConnectionTutorial(ctx: SpindleFrontendContext, scenes: read
     activeId = text(record(readOptionalState(ctx, 'connections.active', {})).activeProfileId);
     if (changed) { const invalidated = testing || !!passed; cancelTest(); passed = undefined; if (invalidated) status.textContent = 'Connections changed. Test the selected connection again when it is ready.'; }
     const ids = new Set(profiles.map(profile => profile.id));
-    if (baseline && !targetId && index >= 3) {
+    // The model step shares its form with Create, so a profile can appear before Next is pressed.
+    if (baseline && !targetId && index >= 2) {
       const added = profiles.filter(profile => !baseline!.has(profile.id));
       if (added.length === 1) { interacted = true; targetId = added[0].id; persist(); }
     }

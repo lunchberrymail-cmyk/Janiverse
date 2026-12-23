@@ -129,7 +129,7 @@ beforeEach(() => {
       },
     },
     chats: { listRecent: async () => recentResult(), listRecentGrouped: async (query: unknown) => { groupedQueries.push(query); return groupedResult(); }, listForCharacter: async (id: string) => characterChatsResult(id) },
-    permissions: { getGranted: async () => [], request: async () => [] },
+    permissions: { getGranted: async () => allowChats ? ['characters', 'chats'] : [], request: async () => [] },
     onBackendMessage: () => () => {},
     sendToBackend: () => {},
     getActiveChat: () => activeChat,
@@ -511,8 +511,10 @@ test('grouped gallery pages reuse the native summary index while search, sort an
   expect(summaryRequests().at(-1)!.url.searchParams.get('sort')).toBe('created'); expect(summaryRequests().at(-1)!.url.searchParams.get('direction')).toBe('desc');
   findButton('Next →').click(); await flush(); findButton('♥ Favorites').click(); await flush();
   const params = summaryRequests().at(-1)!.url.searchParams;
-  expect(params.get('offset')).toBe('0'); expect(params.get('filter')).toBe('favorites'); expect(params.get('favorite_ids')).toBe('char_0,char_4');
+  // Favorites are picked out here: hundreds of IDs in the address would exceed what the host accepts.
+  expect(params.get('offset')).toBe('0'); expect(params.has('filter')).toBe(false); expect(params.has('favorite_ids')).toBe(false);
   expect(params.get('limit')).toBe('1000');
+  expect([...document.querySelectorAll('.jb-card')].map(card => card.getAttribute('data-character-id'))).toEqual(['char_0', 'char_4']);
   expect(document.querySelector('.jb-card')!.getAttribute('data-character-id')).toBe('char_0');
 });
 
@@ -521,10 +523,9 @@ test('favorites changes reset the page when the filtered collection shrinks', as
   const priorReads = summaryRequests().length;
   findButton('Next →').click(); await flush(); expect(summaryRequests()).toHaveLength(priorReads);
   expect(document.querySelector('.jb-card')!.getAttribute('data-character-id')).toBe('char_24');
-  favoriteIds = ['char_0']; fetchResult = async () => respond([cards[0]], 1);
+  favoriteIds = ['char_0'];
   subscriptions.get('characters.favorites')!.forEach(handler => handler()); await flush();
   expect(requests.at(-1)!.url.searchParams.get('offset')).toBe('0');
-  expect(requests.at(-1)!.url.searchParams.get('favorite_ids')).toBe('char_0');
   expect(document.querySelector('.jb-count')!.textContent).toBe('1 favorite character card');
   expect(document.querySelector('.jb-paging span')!.textContent).toBe('1–1 of 1');
   expect((document.querySelector('.jb-paging') as HTMLElement).hidden).toBe(true);
@@ -786,19 +787,52 @@ test('the inline Favorite button saves the native card preference without openin
   expect(document.querySelector('[data-character-id="char_1"] .jb-card-favorite')!.getAttribute('aria-pressed')).toBe('false');
 });
 
-test('replacing a gallery page disposes its Favorite controls and prevents a delayed preference write', async () => {
+test('replacing a gallery page disposes its Favorite controls and still finishes the save the person asked for', async () => {
   const pending = deferred<any>();
-  fetchResult = async url => url.pathname === '/api/v1/settings/favorites' ? pending.promise : respondPage(allCards, url);
+  fetchResult = async (url, options) => url.pathname === '/api/v1/settings/favorites' && options.method !== 'PUT' ? pending.promise : respondPage(allCards, url);
   start(); await flush();
   const subscriptionCount = subscriptions.get('characters.favorites')!.size;
   const inline = document.querySelector<HTMLButtonElement>('[data-character-id="char_1"] .jb-card-favorite')!;
   inline.click(); await flush();
-  const favoriteRead = requests.find(request => request.url.pathname === '/api/v1/settings/favorites')!;
   findButton('Next →').click(); await flush();
-  expect(favoriteRead.signal!.aborted).toBe(true); expect(inline.isConnected).toBe(false);
+  expect(inline.isConnected).toBe(false);
   expect(subscriptions.get('characters.favorites')!.size).toBe(subscriptionCount);
-  pending.resolve({ ok: true, status: 200, json: async () => ({ value: [] }) }); await flush();
-  expect(requests.some(request => request.options.method === 'PUT')).toBe(false); expect(calls).toHaveLength(0);
+  pending.resolve({ ok: true, status: 200, json: async () => ({ value: ['char_4'] }) }); await flush();
+  const writes = requests.filter(request => request.options.method === 'PUT');
+  expect(writes.map(write => JSON.parse(String(write.options.body)).value)).toEqual([['char_4', 'char_1']]); expect(calls).toHaveLength(0);
+});
+
+test('two hearts chosen in quick succession are both saved', async () => {
+  let saved = ['char_4']; favoriteIds = [];
+  fetchResult = async (url, options) => {
+    if (url.pathname !== '/api/v1/settings/favorites') return respondPage(allCards, url);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    if (options.method === 'PUT') saved = JSON.parse(String(options.body)).value;
+    return { ok: true, status: 200, json: async () => ({ value: [...saved] }) };
+  };
+  start(); await flush();
+  const hearts = [...document.querySelectorAll<HTMLButtonElement>('.jb-card-favorite')];
+  hearts[0].click(); hearts[1].click(); await new Promise(resolve => setTimeout(resolve, 120));
+  expect(saved).toEqual(['char_4', 'char_0', 'char_1']);
+});
+
+test('editing a card keeps the gallery on the page being read', async () => {
+  const handlers = new Map<string, () => void>(); ctx.events = { on: (name: string, fn: () => void) => { handlers.set(name, fn); return () => {}; } };
+  start(); await flush(); findButton('Next →').click(); await flush();
+  handlers.get('CHARACTER_EDITED')!(); await new Promise(resolve => setTimeout(resolve, 330));
+  expect(document.querySelector('.jb-paging span')!.textContent).toBe('25–48 of 72');
+});
+
+test('a group chat is titled by its own name in the recent chats', async () => {
+  recentResult = async () => ({ data: [{ id: 'g', name: 'Tavern Night', character_name: 'Ada', character_id: 'char_0', metadata: { group: true, character_ids: ['char_0', 'char_1'] }, message_count: 2, last_message_preview: 'x' }], total: 1 });
+  start(); await flush(); expect(document.querySelector('.jb-recent-name')!.textContent).toBe('Tavern Night');
+});
+
+test('starting a chat asks for the Chats permission when it is missing', async () => {
+  allowChats = false; const asked: string[][] = []; ctx.permissions.request = async (names: string[]) => { asked.push(names); return []; };
+  start(); await flush(); (document.querySelector('.jb-card-title') as HTMLButtonElement).click(); await flush();
+  findButton('Start new chat').click(); await flush();
+  expect(asked).toEqual([['chats']]); expect(calls).toHaveLength(0);
 });
 
 test('Favorite persists the native preference and preserves other favorites read immediately before saving', async () => {
@@ -835,16 +869,14 @@ test('a failed native Favorite write leaves the card readable and does not prete
   expect(document.querySelector('.jb-preview-body')).not.toBeNull(); expect(calls).toHaveLength(0);
 });
 
-test('closing a card while its favorite preference is loading prevents a delayed write', async () => {
+test('closing a card while its favorite preference is loading still saves the choice', async () => {
   const pending = deferred<any>();
-  fetchResult = async url => url.pathname === '/api/v1/settings/favorites' ? pending.promise : respond(cards);
+  fetchResult = async (url, options) => url.pathname === '/api/v1/settings/favorites' && options.method !== 'PUT' ? pending.promise : respond(cards);
   start(); await flush(); (document.querySelectorAll('.jb-card')[1] as HTMLElement).click(); await flush();
   findButton('Favorite').click(); await flush();
-  const request = requests.find(request => request.url.pathname === '/api/v1/settings/favorites')!;
   closeModal('.jb-preview');
-  expect(request.signal?.aborted).toBe(true);
   pending.resolve({ ok: true, status: 200, json: async () => ({ value: [] }) }); await flush();
-  expect(requests.some(request => request.options.method === 'PUT')).toBe(false);
+  expect(requests.filter(request => request.options.method === 'PUT').map(write => JSON.parse(String(write.options.body)).value)).toEqual([['char_1']]);
   expect(document.querySelector('[role=dialog]')).toBeNull();
 });
 
@@ -1065,7 +1097,7 @@ test('history without JAR explains the optional extension without routing card u
 });
 
 test('first-install welcome on native Characters waits for an explicit Home click before navigating or acknowledging', async () => {
-  dom.window.history.replaceState({}, '', '/characters'); activeChat = { chatId: null, characterId: null };
+  allowChats = false; dom.window.history.replaceState({}, '', '/characters'); activeChat = { chatId: null, characterId: null };
   let permissionRequests = 0; const writes: Array<{ key: string; value: unknown }> = [];
   ctx.settings = { get: async () => undefined, set: async (key: string, value: unknown) => { writes.push({ key, value }); } };
   ctx.permissions.request = async () => { permissionRequests++; return []; };
@@ -1145,7 +1177,7 @@ test('one Home prompt entry opens both instructions and generation without savin
 });
 
 test('Home Help stays available after first-run dismissal without routing, requesting grants or repeating the welcome', async () => {
-  dom.window.history.replaceState({}, '', '/characters'); activeChat = { chatId: null, characterId: null };
+  allowChats = false; dom.window.history.replaceState({}, '', '/characters'); activeChat = { chatId: null, characterId: null };
   const saved = new Map<string, unknown>(); let permissionRequests = 0, writes = 0;
   ctx.settings = { get: async (key: string) => saved.get(key), set: async (key: string, value: unknown) => { writes++; saved.set(key, value); } };
   ctx.permissions.request = async () => { permissionRequests++; return []; };

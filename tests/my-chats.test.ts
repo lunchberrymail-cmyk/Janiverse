@@ -25,6 +25,7 @@ let fetches: { url: URL; init: RequestInit }[], mutations: string[], invoked: { 
 let opened: string[], started: string[];
 let groupedResult: (query: Query) => Promise<any>, recentResult: (query: Query) => Promise<any>, summariesResult: (id: string) => Promise<any>;
 let characterResult: (id: string) => Promise<any>;
+let groupChatsResult: (ids: string) => Promise<any>;
 let hiddenResult: () => Promise<any>, startResult: (id: string) => void | Promise<boolean>;
 let metadataResult: (query: Record<string, string>) => Promise<any>, personaResult: (query: Record<string, string>) => Promise<any>;
 let chatDetailResult: (id: string) => Promise<any>;
@@ -48,6 +49,7 @@ beforeEach(() => {
   groupedReads = []; recentReads = []; characterChatReads = []; characterReads = []; fetches = []; mutations = []; invoked = []; opened = []; started = []; subscriptions = new Map();
   groupedResult = async () => ({ data: structuredClone(groups), total: 3 }); recentResult = async () => ({ data: structuredClone(recent), total: 3 });
   summariesResult = async () => structuredClone(summaries);
+  groupChatsResult = async () => [{ id: 'crew-latest', name: 'The crew', updated_at: now - 10000 }, { id: 'crew-second', name: 'Second outing', updated_at: now - 20000 }, { id: 'crew-hidden', name: 'Hidden outing', updated_at: now - 30000 }];
   hiddenResult = async () => []; startResult = () => {}; injections = []; uninjected = [];
   metadataResult = async () => ({ data: [], total: 0 }); personaResult = async () => ({ data: [], total: 0 });
   chatDetailResult = async id => ({ id, character_id: id.startsWith('mira') ? 'mira' : 'ada', metadata: { active_persona_id: null } });
@@ -59,6 +61,7 @@ beforeEach(() => {
     const query = Object.fromEntries([...url.searchParams].map(([key, value]) => [key, ['limit', 'offset'].includes(key) ? Number(value) : value])) as Query;
     const result = url.pathname === '/api/v1/chats/hidden-from-recent' ? hiddenResult()
       : url.pathname === '/api/v1/chats' ? metadataResult(Object.fromEntries(url.searchParams))
+      : url.pathname === '/api/v1/chats/group-chats' ? groupChatsResult(url.searchParams.get('character_ids')!)
       : url.pathname === '/api/v1/personas' ? personaResult(Object.fromEntries(url.searchParams))
       : url.pathname === '/api/v1/chats/recent-grouped' ? groupedResult(query)
         : url.pathname === '/api/v1/chats/recent' ? recentResult(query)
@@ -140,8 +143,13 @@ describe('My Chats reads native conversations without changing them', () => {
   });
   test('group rows never use solo character summaries or offer a solo Start new chat action', async () => {
     setup().activate(); await flush(); btn('The crew, 3 chats').click(); await flush();
-    expect(characterReads).toHaveLength(0); expect(characterChatReads).toHaveLength(0); expect(fetches).toHaveLength(0); expect(root().querySelector('.jb-mc-profile')).toBeNull();
-    btn('Continue group chat').click(); await flush(); expect(invoked).toEqual([{ ref: { kind: 'route', id: '/chat/:chatId' }, params: { chatId: 'crew-latest' } }]); expect(started).toHaveLength(0);
+    expect(characterReads).toHaveLength(0); expect(characterChatReads).toHaveLength(0); expect(fetches.map(item => item.url.pathname)).toEqual(['/api/v1/chats/group-chats', '/api/v1/chats/hidden-from-recent']); expect(root().querySelector('.jb-mc-profile')).toBeNull();
+    btn('Continue The crew').click(); await flush(); expect(invoked).toEqual([{ ref: { kind: 'route', id: '/chat/:chatId' }, params: { chatId: 'crew-latest' } }]); expect(started).toHaveLength(0);
+  });
+  test('a group row lists its other chats and leaves out hidden ones', async () => {
+    hiddenResult = async () => [{ id: 'crew-hidden' }]; let asked = ''; const list = groupChatsResult; groupChatsResult = async ids => { asked = ids; return list(ids); };
+    setup().activate(); await flush(); btn('The crew, 3 chats').click(); await flush();
+    expect(asked).toBe('ada,mira'); expect(root().textContent).toContain('Second outing'); expect(root().textContent).not.toContain('Hidden outing');
   });
   test('a failed solo expansion stays local and Retry reads the same character again', async () => {
     let attempts = 0; summariesResult = async () => { if (++attempts === 1) throw new Error('Unavailable'); return structuredClone(summaries); };
@@ -157,6 +165,16 @@ describe('My Chats reads native conversations without changing them', () => {
 });
 
 describe('My Chats native rename and delete actions', () => {
+  test('a background reload never discards a name being typed', async () => {
+    ctx.permissions.getGranted = async () => ['chats'];
+    ctx.chats.update = async (id: string, input: object) => { groupedResult = async () => ({ data: [{ ...groups[0], updated_at: now + 5 }, ...groups.slice(1)], total: 3 }); return { id, ...input }; };
+    setup().activate(); await flush(); btn('Ada, 4 chats').click(); await flush();
+    const reload = deferred<any>(); summariesResult = () => reload.promise;
+    btn('Rename chat: Yesterday conversation').click(); root().querySelector<HTMLInputElement>('input[aria-label="Chat name"]')!.value = 'Renamed'; btn('Save name').click(); await flush(); await flush();
+    btn('Rename chat: Today conversation').click(); const draft = root().querySelector<HTMLInputElement>('input[aria-label="Chat name"]')!; draft.value = 'my draft';
+    reload.resolve(structuredClone(summaries)); await flush();
+    expect(draft.isConnected).toBe(true); expect(draft.value).toBe('my draft');
+  });
   test('renames only the selected chat, preserves its expanded character and never navigates', async () => {
     const writes: unknown[] = []; ctx.permissions.getGranted = async () => ['chats'];
     ctx.chats.update = async (id: string, input: unknown) => { writes.push({ id, input }); return { id, ...input as object }; };
@@ -235,7 +253,7 @@ describe('My Chats native rename and delete actions', () => {
     ctx.chats.delete = async (id: string) => { deleted.push(id); };
     setup().activate(); await flush(); btn('The crew, 3 chats').click(); await flush(); btn('Rename chat: The crew').click();
     root().querySelector<HTMLInputElement>('input[aria-label="Chat name"]')!.value = 'Weekend adventure'; btn('Save name').click(); await flush(); await flush();
-    expect(renamed).toEqual([{ id: 'crew-latest', input: { name: 'Weekend adventure' } }]); expect(btn('Continue group chat')).toBeDefined();
+    expect(renamed).toEqual([{ id: 'crew-latest', input: { name: 'Weekend adventure' } }]); expect(btn('Continue Weekend adventure')).toBeDefined();
     btn('Delete chat: Weekend adventure').click(); btn('Delete chat').click(); await flush(); expect(deleted).toEqual(['crew-latest']); expect(invoked).toHaveLength(0);
   });
 });

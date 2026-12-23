@@ -26,6 +26,13 @@ export function mountCharacterDelete(ctx: SpindleFrontendContext, root: HTMLElem
     if (operation.status === 'failed') { operationId = undefined; throw new Error('Deletion failed. Your library may need refreshing before trying again.'); }
     return false;
   }
+  async function send(): Promise<boolean> {
+    const response = await fetch(`/api/v1/characters/${encodeURIComponent(character.id)}?operation_id=${encodeURIComponent(operationId!)}`, { method: 'DELETE', credentials: 'same-origin', signal: controller.signal });
+    if (disposed) return false;
+    if (response.status >= 400 && response.status < 500) { operationId = undefined; throw new Error('The card could not be deleted. Refresh your library and try again.'); }
+    if (!response.ok) throw new Error('Unconfirmed deletion');
+    return check(await response.json());
+  }
   async function run() {
     if (disposed || busy) return;
     busy = true; status.textContent = 'Deleting this saved copy…'; render();
@@ -42,20 +49,19 @@ export function mountCharacterDelete(ctx: SpindleFrontendContext, root: HTMLElem
         if (value.id !== character.id || value.name !== character.name) throw new Error('This card changed. Reopen its profile before deleting it.');
         operationId = await requestHostUuid(ctx, controller.signal);
         if (disposed) return;
-        try {
-          const response = await fetch(`/api/v1/characters/${encodeURIComponent(character.id)}?operation_id=${encodeURIComponent(operationId)}`, { method: 'DELETE', credentials: 'same-origin', signal: controller.signal });
-          if (disposed) return;
-          if (!response.ok) { if (response.status >= 400 && response.status < 500) operationId = undefined; throw new Error('The card could not be deleted. Refresh your library and try again.'); }
-          if (await check(await response.json())) return;
-        } catch (error) { if (disposed || !operationId) throw error; /* Lost response: query the same operation; never repeat DELETE. */ }
+        try { if (await send()) return; }
+        catch (error) { if (disposed || !operationId) throw error; /* Lost response: query the same operation. */ }
       }
+      let resent = false;
       for (let attempt = 0; attempt < 30 && !disposed; attempt++) {
         try {
           const response = await fetch(`/api/v1/characters/deletions/${encodeURIComponent(operationId!)}`, { credentials: 'same-origin', signal: controller.signal });
           if (disposed) return;
           if (response.ok && await check(await response.json())) return;
+          // The host never received the request. Repeating it with the same operation ID cannot delete twice.
+          if (response.status === 404 && !resent) { resent = true; if (await send()) return; }
           if ([401, 403].includes(response.status)) throw new Error('You do not have permission to delete this card.');
-        } catch (error) { if (disposed) return; if (error instanceof Error && /Deletion failed|permission/.test(error.message)) throw error; }
+        } catch (error) { if (disposed) return; if (error instanceof Error && /Deletion failed|permission|could not be deleted/.test(error.message)) throw error; }
         await new Promise<void>(resolve => { const timer = setTimeout(done, 1000); function done() { clearTimeout(timer); controller.signal.removeEventListener('abort', done); resolve(); } controller.signal.addEventListener('abort', done, { once: true }); });
       }
       if (!disposed) status.textContent = 'Deletion is not confirmed yet. Check its status or refresh your library before trying again.';

@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleHostSurfaceRef, SpindleModalHandle } from 'lumiverse-spindle-types';
 
 /** Janiverse's own shortcuts; native sidebar tabs use a host ref instead. */
@@ -45,7 +46,7 @@ const normalize = (value: string) => value.toLowerCase().normalize('NFKD').repla
 export function openGlossary(ctx: SpindleFrontendContext, options: Options, entries: GlossaryEntry[] = glossary): SpindleModalHandle {
   const modal = ctx.ui.showModal({ title: 'Where did it go?', width: 560, maxHeight: 760 });
   const root = modal.root; root.classList.add('jb-settings', 'jb-glossary'); root.setAttribute('aria-label', 'JanitorAI to Lumiverse glossary');
-  let closed = false; modal.onDismiss(() => { closed = true; });
+  let closed = false; modal.onDismiss(() => { closed = true; }); manageDialog(modal, 'Where did it go?');
   const intro = make('p', 'jb-glossary-intro', 'Find a JanitorAI feature by its familiar name. Show me opens where it lives here.');
   const search = make('input', 'jb-glossary-search'); search.type = 'search'; search.placeholder = 'Search JanitorAI terms…'; search.setAttribute('aria-label', 'Search JanitorAI terms');
   const status = make('p', 'jb-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');

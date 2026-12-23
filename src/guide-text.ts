@@ -88,16 +88,24 @@ export function findGuideTarget(labels: readonly string[], doc: Document = docum
   return undefined;
 }
 
+/** Lumiverse zooms the whole page, so measured pixels must be divided before they are written back as CSS. */
+export function uiScale(doc: Document = document) {
+  const value = Number.parseFloat(doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue('--lumiverse-ui-scale') ?? '');
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
 export function createGuidePointer(guide?: Element, doc: Document = document) {
   const view = doc.defaultView;
   let labels: string[] = [], sidebar = false, done = new Set<string>(), current: { label: string; element: Element } | undefined;
   let ring: HTMLElement | undefined, timer: ReturnType<typeof setInterval> | undefined;
   const place = () => {
+    // A hidden guide must not keep pointing at things.
+    if (guide?.closest('[hidden]')) { ring?.remove(); ring = undefined; current = undefined; return; }
     current = current && current.element.isConnected && onTop(current.element) ? current : findGuideTarget(labels.filter(label => !done.has(label)), doc, guide, sidebar);
     if (!current) { ring?.remove(); ring = undefined; return; }
     if (!ring) { ring = doc.createElement('div'); ring.className = 'jb-guide-ring'; ring.setAttribute('aria-hidden', 'true'); doc.body.append(ring); }
-    const box = current.element.getBoundingClientRect();
-    Object.assign(ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`, height: `${box.height + 8}px` });
+    const box = current.element.getBoundingClientRect(), scale = uiScale(doc);
+    Object.assign(ring.style, { left: `${box.left / scale - 4}px`, top: `${box.top / scale - 4}px`, width: `${box.width / scale + 8}px`, height: `${box.height / scale + 8}px` });
   };
   // Once the person uses the control, point at the next label of the step.
   const used = (event: Event) => { if (current && event.target && current.element.contains(event.target as Node)) { done.add(current.label); current = undefined; setTimeout(place, 0); } };

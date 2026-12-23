@@ -177,3 +177,10 @@ test('loading editors still close immediately, and destroy never waits for a sav
   const saving = editor(); const form = document.createElement('form'); form.setAttribute('data-jb-saving', 'true'); saving.root.append(form); await settle();
   window.destroy(); await settle(); expect(saving.root.isConnected).toBe(false); expect(hostCloses).toBe(2);
 });
+
+test('Close during a save that fails keeps the window open so the error can be read', async () => {
+  const child = editor('memory', 'Chat Memory'); const status = document.createElement('p'); status.setAttribute('role', 'status'); child.root.append(status);
+  child.root.setAttribute('data-jb-saving', 'true'); await settle(); action('Close settings').click();
+  status.dataset.tone = 'error'; status.textContent = 'Could not save.'; child.root.setAttribute('data-jb-saving', 'false'); await settle();
+  expect(child.root.isConnected).toBe(true); expect(hostCloses).toBe(0);
+});

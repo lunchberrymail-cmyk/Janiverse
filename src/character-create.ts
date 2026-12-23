@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleModalHandle, CharacterCreateDTO } from 'lumiverse-spindle-types';
 import { saveLibrary, LibrarySaveError } from './library-client';
 import { savePortraitUpload, PortraitUploadError } from './portrait-upload';
@@ -5,7 +6,7 @@ import { portraitLimit } from './library-protocol';
 import { icon } from './icons';
 import { createSoundtrackField } from './soundtrack-field';
 
-type Options = { onCreated?: (id: string) => void; openCharacter?: (id: string) => void; nativeWay?: (target: HTMLElement, close: () => void) => void };
+type Options = { onCreated?: (id: string) => void; openCharacter?: (id: string) => void; nativeWay?: (target: HTMLElement, close: () => void | boolean) => void };
 type Session = { modal: SpindleModalHandle; abort: AbortController; closed: boolean; previewUrl?: string };
 type NativeCharacter = { id: string; name?: string };
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; }
@@ -18,12 +19,16 @@ export function createCharacterCreate(ctx: SpindleFrontendContext, options: Opti
   function open() {
     if (disposed) return;
     active?.modal.dismiss();
-    const modal = ctx.ui.showModal({ title: 'New Character', width: 1100, maxHeight: 1000 });
+    const modal = ctx.ui.showModal({ title: 'New Character', width: 1100, maxHeight: 1000, persistent: true });
     const session: Session = { modal, abort: new AbortController(), closed: false }; active = session;
     const current = () => !disposed && active === session && !session.closed;
     function clearPreview() { if (session.previewUrl) { URL.revokeObjectURL(session.previewUrl); session.previewUrl = undefined; } }
     modal.onDismiss(() => { session.closed = true; session.abort.abort(); clearPreview(); if (active === session) active = undefined; });
     modal.root.classList.add('jb-settings', 'jb-character-create');
+    // Clicks beside the window and Escape must not throw away a written card; Cancel does that on purpose.
+    let leaving = false;
+    const hasDraft = () => !created && (!!portrait || [...modal.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('fieldset input:not([type="file"]), fieldset textarea')].some(input => !!input.value.trim()));
+    manageDialog(modal, 'New Character', () => { if (!busy && !hasDraft()) return true; if (!busy) message('Your draft is still here. Choose Cancel to discard it.', 'warning'); return false; });
     const prefix = `jb-create-${++serial}`;
     let busy = false, attemptedPermission = false, uncertain = false, created: NativeCharacter | undefined, portrait: File | undefined, notified = false, portraitPending = false;
     const form = el('form', 'jb-character-form'); form.noValidate = true;
@@ -112,13 +117,15 @@ export function createCharacterCreate(ctx: SpindleFrontendContext, options: Opti
     const retryPortrait = button('Retry portrait', () => { void retryImage(); }); retryPortrait.hidden = true;
     const cancel = button('Cancel', () => modal.dismiss(), 'jb-settings-cancel');
     const view = button('View character', () => { if (!created || !options.openCharacter) return; const id = created.id; modal.dismiss(); try { options.openCharacter(id); } catch { /* The card remains saved even if navigation fails. */ } }, 'jb-settings-save'); view.hidden = true;
+    const again = button('I checked, let me try again', () => { if (busy || !uncertain) return; uncertain = false; sync(); message('Your draft is unlocked. Create it again only if it is not in your library.', 'warning'); }, 'jb-settings-link'); again.hidden = true;
     const create = el('button', 'jb-settings-save', 'Create Character'); create.type = 'submit';
     const library = button('Open character library', () => {
       const surfaces = ctx.host?.surfaces; if (!surfaces?.list(['drawer_tab']).some(item => item.id === 'characters' && item.invocable !== false)) { message('This shortcut is unavailable. Open Characters from Lumiverse’s sidebar.', 'error'); return; }
       void Promise.resolve().then(() => surfaces.invoke({ kind: 'drawer_tab', id: 'characters' })).then(() => { if (current()) modal.dismiss(); }, () => message('Could not open the character library. Open Characters from Lumiverse’s sidebar.', 'error'));
     }, 'jb-settings-link'); library.hidden = true;
     const content = el('div', 'jb-character-content'); content.append(heading, intro, fields, status, pendingNote); const layout = el('div', 'jb-character-create-layout'); layout.append(rail, content);
-    actions.append(library, allow, retryPortrait, cancel, view, create); form.append(layout, actions); modal.root.append(form); options.nativeWay?.(modal.root, () => modal.dismiss());
+    actions.append(library, again, allow, retryPortrait, cancel, view, create); form.append(layout, actions); modal.root.append(form); options.nativeWay?.(modal.root, () => { if (busy || hasDraft() && !leaving) { leaving = !busy; return false; } modal.dismiss(); });
+    form.addEventListener('input', () => { leaving = false; });
     function message(text: string, tone = '') { if (current()) { status.textContent = text; status.dataset.tone = tone; } }
     function sync() {
       if (!current()) return;
@@ -126,6 +133,7 @@ export function createCharacterCreate(ctx: SpindleFrontendContext, options: Opti
       create.textContent = busy && !created ? 'Creating…' : 'Create Character'; form.setAttribute('aria-busy', String(busy));
       allow.disabled = busy; retryPortrait.hidden = !created || !portraitPending; retryPortrait.disabled = busy;
       view.hidden = !created || !options.openCharacter; view.disabled = busy; cancel.textContent = created || uncertain ? 'Done' : 'Cancel'; pendingNote.hidden = !busy;
+      again.hidden = !uncertain; again.disabled = busy;
       library.hidden = !uncertain || !ctx.host?.surfaces?.list(['drawer_tab']).some(item => item.id === 'characters' && item.invocable !== false);
     }
     async function enablePermission() {
@@ -135,8 +143,9 @@ export function createCharacterCreate(ctx: SpindleFrontendContext, options: Opti
     async function permission(request = false): Promise<boolean> {
       try {
         let granted = await ctx.permissions.getGranted(); if (!current()) return false;
-        if (!granted.includes('characters') && request) { attemptedPermission = true; await ctx.permissions.request(['characters'], { reason: 'Save the character you create and its portrait in your Lumiverse library.' }); if (!current()) return false; granted = await ctx.permissions.getGranted(); if (!current()) return false; }
+        if (!granted.includes('characters') && request) { attemptedPermission = true; try { await ctx.permissions.request(['characters'], { reason: 'Save the character you create and its portrait in your Lumiverse library.' }); } catch { /* Declined; the check below says so. */ } if (!current()) return false; granted = await ctx.permissions.getGranted(); if (!current()) return false; }
         const allowed = granted.includes('characters'); allow.hidden = allowed;
+        if (allowed && request) message('');
         if (!allowed) message(created ? 'Your character is saved. Enable Characters permission to add its portrait.' : 'Enable Characters permission to save your character. Your draft is still here.', 'warning');
         return allowed;
       } catch { if (current()) { allow.hidden = false; message(created ? 'Your character is saved. Characters permission could not be checked for the portrait.' : 'Characters permission could not be checked. Your draft is still here.', 'error'); } return false; }

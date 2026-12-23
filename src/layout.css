@@ -1,5 +1,6 @@
 /* Native layout only. CSS-module fragments are scoped to public components. */
-[data-component="LandingPage"], [data-component="ChatView"] { background: #313338; }
+/* Lumiverse draws wallpapers behind the pages, so our grey goes behind them too. The html prefix outranks the host's rule in any load order. */
+html:not([data-desktop-background]) [data-app-frame] { background: #313338; }
 [data-component="LandingPage"] [data-landing-background-glow], [data-component="LandingPage"] [data-landing-background-grid] { opacity: 0; }
 [data-component="LandingPageCharacters"] { max-width: 1480px !important; padding: 12px 32px 28px !important; }
 [data-component="LandingPageHeader"] { min-height: 62px; gap: 18px; margin: 0 0 24px !important; padding: 0 0 12px !important; border-bottom: 1px solid #ffffff12; }

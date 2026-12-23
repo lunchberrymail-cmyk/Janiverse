@@ -2,7 +2,7 @@ import type { SpindleFrontendContext, SpindleModalHandle } from 'lumiverse-spind
 
 type NoteRole = 'system' | 'user' | 'assistant';
 type MemorySession = { modal: SpindleModalHandle; abort: AbortController; closed: boolean };
-type MemoryOptions = { mountPromo?: (target: HTMLElement) => { destroy(): void } | undefined; nativeWay?: (target: HTMLElement, close: () => void) => void };
+type MemoryOptions = { mountPromo?: (target: HTMLElement, unsaved: () => boolean) => { destroy(): void } | undefined; nativeWay?: (target: HTMLElement, close: () => void) => void };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
   const node = document.createElement(tag);
@@ -38,9 +38,10 @@ export function createChatMemory(ctx: SpindleFrontendContext, options: MemoryOpt
       if (active === session) active = undefined;
     });
 
+    let unsaved = () => false;
     if (options.mountPromo) {
       const promoSlot = element('div', 'jb-memory-promo-slot'); modal.root.append(promoSlot);
-      try { promo = options.mountPromo(promoSlot); }
+      try { promo = options.mountPromo(promoSlot, () => unsaved()); }
       catch { promoSlot.remove(); }
     }
 
@@ -104,6 +105,9 @@ export function createChatMemory(ctx: SpindleFrontendContext, options: MemoryOpt
     let originalNote: Record<string, unknown> = {};
     let loaded = false;
     let saving = false;
+    const draft = () => JSON.stringify([text.value, depth.value, role.value]);
+    let savedDraft = draft();
+    unsaved = () => loaded && draft() !== savedDraft;
     const countTokens = () => { tokens.textContent = `Approx. ${Math.ceil(text.value.length / 4).toLocaleString()} tokens`; };
     text.addEventListener('input', countTokens);
     const setEditable = (enabled: boolean) => {
@@ -130,7 +134,7 @@ export function createChatMemory(ctx: SpindleFrontendContext, options: MemoryOpt
         depth.value = typeof originalNote.depth === 'number' && Number.isFinite(originalNote.depth)
           ? String(Math.max(0, Math.min(9999, Math.trunc(originalNote.depth)))) : '4';
         role.value = ['system', 'user', 'assistant'].includes(String(originalNote.role)) ? String(originalNote.role) : 'system';
-        loaded = true;
+        loaded = true; savedDraft = draft();
         setEditable(true);
         countTokens();
         message('');

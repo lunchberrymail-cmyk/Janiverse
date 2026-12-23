@@ -75,3 +75,10 @@ test('unconfirmed saves retain the draft and dismissal ignores late host replies
   button('Save soundtrack').click(); await settle(); cleanup!(); release(character); await settle();
   expect(writes).toHaveLength(2); expect(document.body.children).toHaveLength(0); expect(refreshed).toBe(0);
 });
+
+test('mobile links, encoded tracking text and current embed codes resolve to the plain track', () => {
+  expect(soundCloudTrackInput('https://m.soundcloud.com/a/b')).toBe('https://soundcloud.com/a/b');
+  expect(soundCloudTrackInput('https://soundcloud.com/a/b?utm_source=clipboard&utm_content=https%253A%252F%252Fsoundcloud.com')).toBe('https://soundcloud.com/a/b');
+  expect(soundCloudTrackInput('<iframe src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/soundcloud%253Atracks%253A2036529764&color=%23ff5500"></iframe>')).toBe('https://api.soundcloud.com/tracks/2036529764');
+  expect(soundCloudTrackInput('https://soundcloud.com/a%2Fb/c')).toBeNull();
+});

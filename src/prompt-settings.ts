@@ -233,7 +233,11 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
     }
     async function enablePermissions() {
       requestButton.disabled = true;
-      try { await ctx.permissions.request(requiredPermissions(), { reason: 'Read and save your native prompt preset and its chat or API configuration binding.' }); if (current()) await load(); }
+      try { await ctx.permissions.request(requiredPermissions(), { reason: 'Read and save your native prompt preset and its chat or API configuration binding.' }); if (!current()) return;
+        // Loading replaces the editor, so keep an unsaved draft and let the person save it.
+        if (loaded && (promptDirty || prefillDirty || samplersDirty || sourceDirty || nameDirty || pendingCreated)) { if (await permissions()) message('Permission enabled. Your draft is still here; save again.', 'warning'); }
+        else await load();
+      }
       catch { if (current()) message('Permission was not enabled. Your existing native settings are unchanged.', 'warning'); }
       finally { if (current()) requestButton.disabled = false; }
     }
@@ -313,7 +317,9 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
       if (!current() || (!loaded && !unresolvedScope) || saving || loading) return;
       const version = ++sourceVersion; sourceLoading = true; lock(true);
       try {
-        let preset = mode === 'custom' ? await getDefault() : await api<Preset>(`/presets/${encodeURIComponent(presetId)}`);
+        // Returning to Custom goes back to this chat's own saved prompt, not to a blank default.
+        const own = rec(loaded?.preset.metadata[markerKey]), ownCustom = mode === 'custom' && !!loaded?.preset.id && loaded.sourceId === loaded.preset.id && own.owner === owner && own.promptMode === 'custom' && own.scope === `${loaded.scope.kind}:${loaded.scope.id}`;
+        let preset = ownCustom ? loaded!.preset : mode === 'custom' ? await getDefault() : await api<Preset>(`/presets/${encodeURIComponent(presetId)}`);
         if (!validPreset(preset) || preset.provider !== 'loom') throw new Error('invalid-preset');
         let binding: Binding | null = null;
         if (preset.id) {
@@ -321,7 +327,7 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
           catch (error) { if (mode !== 'custom' || !current()) throw error; preset = createCustomDefault(); }
         }
         if (!current() || version !== sourceVersion) return;
-        promptMode = mode; customizeCopy = false; copyDraft = pendingCreated = false; staged = { preset, binding, blockId: sourceBlock(preset, binding, mode), ...(preset.id && preset.id !== loaded?.sourceId ? { defaultsSourceId: preset.id } : {}) }; sourceDirty = true;
+        promptMode = mode; customizeCopy = ownCustom; copyDraft = pendingCreated = false; staged = { preset, binding, blockId: sourceBlock(preset, binding, mode), ...(preset.id && preset.id !== loaded?.sourceId ? { defaultsSourceId: preset.id } : {}) }; sourceDirty = true;
         if (!loaded) loaded = { scope: unresolvedScope!, preset, binding: null, blockId: staged.blockId, sourceId: null };
         if (mode === 'preset') promptDirty = prefillDirty = samplersDirty = nameDirty = false;
         renderSource(staged, mode !== 'preset');
@@ -425,6 +431,11 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
           message(loaded.scope.kind === 'chat' ? 'This conversation already uses the saved preset unchanged.' : 'This API configuration already uses the saved preset unchanged.', 'success');
           return;
         }
+        if (!useSavedOriginal() && !asNew && !loaded.scope.raw && !staged && !pendingCreated && !copyDraft && !(promptDirty || prefillDirty || samplersDirty || sourceDirty || nameDirty) && preset.id && preset.id === loaded.sourceId && rec(preset.metadata[markerKey]).owner === owner) {
+          // A custom prompt reused from another chat is already applied; saving again would only duplicate it.
+          message(loaded.scope.kind === 'chat' ? 'This conversation already uses this prompt.' : 'This API configuration already uses this prompt.', 'success');
+          return;
+        }
         const next = copy(preset); const owned = rec(next.metadata[markerKey]);
         if (!useSavedOriginal() && !next.prompt_order.length) next.prompt_order = copy((await getDefault()).prompt_order);
         // Binding state remains authoritative on every Save, including later
@@ -439,6 +450,9 @@ export function createPromptSettings(ctx: SpindleFrontendContext, options: Promp
           next.metadata = { ...metadata, _lumiverse_install_source: 'local', isDefault: false };
         }
         if (!useSavedOriginal()) next.name = name;
+        // A block from Lumiverse's Prompt Stash is shared: keeping its link would let a later save
+        // restore the stash text here, or write this edit into the original preset.
+        if (!useSavedOriginal()) next.prompt_order = next.prompt_order.map(b => { if (!('stashId' in b)) return b; const { stashId: _shared, ...own } = b; return own as typeof b; });
         let promptId = base.blockId;
         if (!promptId && (promptDirty || prompt.value)) {
           const section = { ...await block(ctx, session.abort.signal, 'Janiverse'), marker: 'category', categoryMode: 'checkbox', isLocked: false };

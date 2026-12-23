@@ -27,16 +27,19 @@ export function soundCloudTrackUrl(value: unknown): string | null {
   const input = value.trim();
   if (TRACK_ID.test(input)) return `https://api.soundcloud.com/tracks/${input}`;
   // Encoded path separators/credentials and private tokens are deliberately unsupported.
-  if (!/^https:\/\//i.test(input) || /[%\\\u0000-\u0020\u007f]/.test(input)) return null;
+  if (!/^https:\/\//i.test(input) || /[\\\u0000-\u0020\u007f]/.test(input)) return null;
   try {
     const url = new URL(input);
-    const rawPath = input.replace(/^https:\/\/[^/?#]+/i, '').split(/[?#]/, 1)[0];
+    // Share → Embed can name a track as "soundcloud:tracks:123" (percent-encoded) instead of 123.
+    const rawPath = input.replace(/^https:\/\/[^/?#]+/i, '').split(/[?#]/, 1)[0].replace(/^\/tracks\/soundcloud(?:%3A|:)tracks(?:%3A|:)(?=\d+\/?$)/i, '/tracks/');
+    // The query is dropped, so only the address itself has to be free of encoded characters.
+    if (/%/.test(input.split(/[/?#]/, 3)[2] ?? '') || /%/.test(rawPath)) return null;
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.searchParams.has('secret_token')) return null;
     if (url.hostname === 'api.soundcloud.com') {
       const match = /^\/tracks\/([1-9]\d{0,19})\/?$/.exec(rawPath);
       return match ? `https://api.soundcloud.com/tracks/${match[1]}` : null;
     }
-    if (!['soundcloud.com', 'www.soundcloud.com'].includes(url.hostname)) return null;
+    if (!['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname)) return null;
     if (!/^\/[a-z\d_-]+\/[a-z\d_-]+\/?$/i.test(rawPath)) return null;
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length !== 2 || !parts.every(part => SLUG.test(part)) || NON_USERS.has(parts[0].toLowerCase()) || NON_TRACK_NAMES.has(parts[1].toLowerCase())) return null;
@@ -203,14 +206,14 @@ export function createSoundCloud(ctx: SpindleFrontendContext, options: { charact
     controls();
     return allowed;
   }
-  /** The official player in its own small window; the chat page keeps no handle on its content. */
+  /** The official player in its own small window. Its address is always SoundCloud's fixed player. */
   function openWindow() {
     if (!source) return;
     const url = new URL(source.url); url.searchParams.set('auto_play', 'true');
     let opened: Window | null = null;
     try { opened = document.defaultView?.open(url.href, WINDOW_NAME, WINDOW_FEATURES) ?? null; } catch { opened = null; }
     if (!opened) { message('Your browser blocked SoundCloud’s window. Allow pop-ups for Lumiverse, or use SoundCloud ↗.'); return; }
-    try { opened.opener = null; } catch { /* Already cross-origin; it cannot reach this page either way. */ }
+    // Keep the opener link: without it the browser silently refuses close(), and Stop could not end the music.
     popup = opened; controls();
     message('Playing in a small SoundCloud window. If it stays silent, press Play there.');
   }
@@ -350,14 +353,18 @@ export function createSoundCloud(ctx: SpindleFrontendContext, options: { charact
       root.title = 'Character soundtrack on SoundCloud';
       open.setAttribute('aria-label', name ? `Open ${name} soundtrack on SoundCloud in a new tab` : 'Open character soundtrack on SoundCloud in a new tab');
       root.setAttribute('aria-label', name ? `${name} soundtrack` : 'Character soundtrack'); root.hidden = false; updatePolicy();
-    } catch { if (current()) clear(); }
+    // One failed re-read of the same card must not stop its music; clear() above already ran for a different one.
+    } catch { if (current() && !source) clear(); }
   }
   if (!options.characterId && ctx.state?.subscribe) {
     try { cleanups.push(ctx.state.subscribe('chat.active', () => { void load(); })); } catch { /* Older host: explicit refresh remains available. */ }
   }
   if (ctx.events?.on) {
     for (const event of ['CHAT_CHANGED', 'CHAT_DELETED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_LIBRARY_CHANGED']) {
-      cleanups.push(ctx.events.on(event, () => { void load(); }));
+      cleanups.push(ctx.events.on(event, value => {
+        if (event === 'CHARACTER_DELETED' && source) { const gone = record(value); if ([gone.id, gone.characterId, record(gone.character).id].includes(source.characterId)) clear(); }
+        void load();
+      }));
     }
   }
   void load();

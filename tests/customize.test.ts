@@ -152,3 +152,15 @@ test('a save in flight marks the panel saving and finishes its write before clos
   chatId = 'chat-2'; [...handlers].forEach(callback => callback()); expect(panel()).not.toBeNull(); expect(signal?.aborted).toBe(false);
   finish(json({ value: {} })); await settle(); expect(panel()).toBeNull(); expect(handlers.size).toBe(0);
 });
+
+test('without a saved wallpaper, changing only the blur keeps Lumiverse’s own opacity', async () => {
+  settings.delete('wallpaper'); metadata = { wallpaper: { image_id: 'x', type: 'image' } }; await open();
+  expect(input('Background opacity value').value).toBe('30'); change('Background blur value', '2'); await save();
+  expect(settings.get('wallpaper')!.opacity).toBe(.3);
+});
+
+test('a phone held sideways still edits the mobile background', async () => {
+  (dom.window as any).matchMedia = (query: string) => ({ matches: query.includes('coarse') });
+  metadata = { mobile_wallpaper: { image_id: 'phone', type: 'image' } }; await open(); choose(new File(['x'], 'a.png', { type: 'image/png' })); await save();
+  expect(Object.keys(writes().at(-1)!.body)).toEqual(['mobile_wallpaper']);
+});

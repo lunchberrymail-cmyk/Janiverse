@@ -21,7 +21,9 @@ const TEXT_FIELDS = ['name', 'description', 'personality', 'scenario', 'first_me
 const LOCAL_FIELDS = new Set(['id', 'avatar_path', 'image_id', 'created_at', 'updated_at', 'user_id', 'deleting', 'folder', 'library_scope']);
 // These describe an import or a local attachment, rather than an edited card.
 // Copies remain individually selectable, including their lorebooks and images.
-const LOCAL_EXTENSIONS = new Set(['jar_bridge', 'jar_companion', 'janitorai', 'janitor', 'janitor_public_view', 'character_version', 'world_book_id', 'world_book_ids', '_lumiverse_library_scope', 'original_image_id', 'avatar_crop_image_id']);
+const LOCAL_EXTENSIONS = new Set(['jar_bridge', 'jar_companion', 'janitorai', 'janitor', 'janitor_public_view', 'character_version', 'world_book_id', 'world_book_ids', '_lumiverse_library_scope', 'original_image_id', 'avatar_crop_image_id',
+  // Lumiverse's own import bookkeeping: the uploaded filename, source and check times differ per import.
+  '_lumiverse_source_filename', '_lumiverse_chub_expressions_checked', '_lumiverse_install_source', '_lumiverse_install_slug', '_lumiverse_chub_slug']);
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 const revision = (summary: CharacterSummary) => typeof summary.updated_at === 'number' && Number.isFinite(summary.updated_at) ? summary.updated_at : undefined;

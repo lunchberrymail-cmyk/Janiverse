@@ -1,3 +1,5 @@
+import { manageDialog } from './dialog';
+import { uiScale } from './guide-text';
 import type { SpindleFrontendContext, SpindleHostSurfaceRef, SpindleModalHandle } from 'lumiverse-spindle-types';
 import uiCSS from './ui.css' with { type: 'text' };
 import themeCSS from './theme.css' with { type: 'text' };
@@ -64,7 +66,7 @@ function button(text: string, action: () => void, cls = 'jb-button') {
 function keepMenuOnScreen(menu: HTMLElement) {
   menu.style.right = '';
   const left = menu.getBoundingClientRect().left;
-  if (left < 8) menu.style.right = `${left - 8}px`;
+  if (left < 8) menu.style.right = `${(left - 8) / uiScale()}px`;
 }
 function plain(value = '') { return value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); }
 function payload(value: unknown): Record<string, unknown> { return value && typeof value === 'object' ? value as Record<string, unknown> : {}; }
@@ -90,6 +92,7 @@ export function setup(ctx: SpindleFrontendContext) {
   let libraryCache: { key: string; groups: CharacterGroup[]; cardCount: number } | undefined;
   const favoriteWrites = new Map<string, boolean>();
   let favoriteQueue = Promise.resolve();
+  const favoriteHearts = new Set<() => void>();
   const mounts = [ctx.ui.mount('landing_header'), ctx.ui.mount('chat_header_left'), ctx.ui.mount('landing_hero')];
   const oldView = document.documentElement.getAttribute('data-janitor-bridge-view');
   const settingsWindow = createSettingsWindow(ctx, {
@@ -101,10 +104,11 @@ export function setup(ctx: SpindleFrontendContext) {
     },
   });
   const memory = createChatMemory(settingsWindow.context('memory'), {
-    mountPromo: target => {
+    mountPromo: (target, unsaved) => {
       const promo = createMemoryPromo(ctx, { invoke: async ref => {
         const opened = await invoke(ref);
-        if (opened) settingsWindow.close();
+        // Collapsing keeps an unsaved note; closing would throw it away.
+        if (opened) { if (unsaved()) settingsWindow.collapse(); else settingsWindow.close(); }
         return opened;
       } });
       target.append(promo.root);
@@ -147,7 +151,7 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   const customize = createCustomize(ctx, { settings: () => openPrompt('generation'), memory: chatId => openMemory(chatId) });
   function openSettings() {
-    if (disposed) return;
+    if (disposed || settingsWindow.busy()) return;
     const editor = settingsWindow.context('settings').ui.showModal({ title: 'Prompt and generation settings' });
     editor.root.classList.add('jb-settings', 'jb-settings-combined');
     const promo = createPresetPromo(ctx); editor.root.append(promo.root);
@@ -167,9 +171,11 @@ export function setup(ctx: SpindleFrontendContext) {
       if (opened) settingsWindow.close();
     });
   }
-  function openPrompt(tab: 'prompt' | 'generation') { promptSettings.open(tab); }
-  function openMemory(chatId: string) { memory.open(chatId); }
+  // Replacing an editor aborts its native writes, so these wait for a running save.
+  function openPrompt(tab: 'prompt' | 'generation') { if (!settingsWindow.busy()) promptSettings.open(tab); }
+  function openMemory(chatId: string) { if (!settingsWindow.busy()) memory.open(chatId); }
   function openCustomize() {
+    if (settingsWindow.busy()) return;
     settingsWindow.dismissEditor();
     const panel = customize.open();
     if (panel) settingsWindow.adoptCustomize(panel, () => customize.close());
@@ -223,6 +229,20 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     try { await ctx.host.surfaces.invoke(ref, params); return true; }
     catch { report('Could not open that tool. Please try again from the sidebar.'); return false; }
+  }
+  /** Ask for a permission when a feature needs it; the host refuses these actions without it. */
+  async function allowed(permission: 'chats' | 'characters', reason: string): Promise<boolean> {
+    try {
+      if ((await ctx.permissions.getGranted()).includes(permission)) return true;
+      try { await ctx.permissions.request([permission], { reason }); } catch { /* Declined; the check below decides. */ }
+      return (await ctx.permissions.getGranted()).includes(permission);
+    } catch { return false; }
+  }
+  async function startChat(characterId: string): Promise<boolean> {
+    const granted = await allowed('chats', 'Start the conversation you asked for.');
+    if (disposed) return false;
+    if (!granted) { report('Enable the extension’s Chats permission in Extensions to start chats here.'); return false; }
+    return invoke({ kind: 'entity_action', id: 'character_chat' }, { characterId, mode: 'new' });
   }
   function openImport(guide?: ImportGuideAttachment) {
     if (!guide) { if (cardSetup.consumeMenuImport()) return; cardSetup.close(); }
@@ -308,6 +328,7 @@ export function setup(ctx: SpindleFrontendContext) {
     openImportGuide: () => launchTutorial('import'),
     openCharacters: () => invoke({ kind: 'drawer_tab', id: 'characters' }),
   });
+  more.addEventListener('keydown', event => { if (event.key === 'Escape' && more.open) { event.preventDefault(); event.stopPropagation(); more.open = false; moreLabel.focus(); } });
   const create = button('Create a Character', () => openCreateChoice(), 'jb-create-link');
   masthead.append(nav);
   mounts[0].append(createBrand(() => { if (!disposed) setView('browse'); }), masthead);
@@ -327,7 +348,7 @@ export function setup(ctx: SpindleFrontendContext) {
   chatAction('Generation settings', () => openPrompt('generation'), 'prompt');
   const memoryMenuItem = chatAction('Chat Memory', () => { const chatId = ctx.getActiveChat()?.chatId; if (chatId) openMemory(chatId); }, 'memory');
   chatAction('Customize', openCustomize, 'customize');
-  chatAction('New Chat', () => { const characterId = ctx.getActiveChat()?.characterId; if (characterId) void invoke({ kind: 'entity_action', id: 'character_chat' }, { characterId, mode: 'new' }); }, 'new-chat');
+  chatAction('New Chat', () => { const characterId = ctx.getActiveChat()?.characterId; if (characterId) void startChat(characterId); }, 'new-chat');
   chatAction('All Chats', () => setView('chats'), 'all-chats');
   chatMenu.append(chatMenuLabel, chatMenuItems); chatMenu.addEventListener('toggle', () => { if (chatMenu.open) keepMenuOnScreen(chatMenuItems); }); chatRight.append(api, helpButton, chatMenu); chatBar.append(back, chatRight);
   chatMenu.addEventListener('keydown', event => {
@@ -340,6 +361,14 @@ export function setup(ctx: SpindleFrontendContext) {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 : index < 0 ? (event.key === 'ArrowUp' ? choices.length - 1 : 0) : (index + (event.key === 'ArrowUp' ? -1 : 1) + choices.length) % choices.length;
     choices[next].focus();
   });
+  // Plain <details> menus stay open until pressed again; close them when the person clicks elsewhere.
+  const closeMenus = (event: Event) => {
+    const target = event.target as Node | null;
+    if (chatMenu.open && !chatMenu.contains(target)) chatMenu.open = false;
+    // The card guide holds More open on purpose while it points at the import item.
+    if (more.open && !more.contains(target) && !importMenuItem?.classList.contains('jb-card-import-target')) more.open = false;
+  };
+  document.addEventListener('pointerdown', closeMenus, true); cleanups.push(() => document.removeEventListener('pointerdown', closeMenus, true));
   const chatTitle = button('Conversation', () => { void invoke({ kind: 'drawer_tab', id: 'profile' }); }, 'jb-chat-title');
   const soundCloud = createSoundCloud(ctx);
   chatBar.insertBefore(chatTitle, chatRight);
@@ -371,8 +400,10 @@ export function setup(ctx: SpindleFrontendContext) {
     try {
       const chatResponse = await fetch(`/api/v1/chats/${encodeURIComponent(active.chatId)}?messages=false`, { credentials: 'same-origin' });
       if (!chatResponse.ok || disposed || generation !== connectionRequest) return;
-      const metadata = payload(payload(await chatResponse.json()).metadata);
+      const chat = payload(await chatResponse.json()), metadata = payload(chat.metadata);
       if (disposed || generation !== connectionRequest) return;
+      // A group belongs to several characters, so its own name is the title.
+      if (metadata.group === true) { titleRequest++; chatTitle.textContent = typeof chat.name === 'string' && chat.name || 'Group chat'; }
       const profileId = typeof metadata.connection_profile_id === 'string' ? metadata.connection_profile_id : '';
       const model = typeof metadata.connection_model === 'string' ? metadata.connection_model : '';
       if (!profileId) { if (model) renderConnection({ ...connection, model }); return; }
@@ -420,7 +451,7 @@ export function setup(ctx: SpindleFrontendContext) {
         if (typeof character.id === 'string' && typeof character.name === 'string') preview(character as Character); else openProfile(id);
       }).catch(() => { if (!disposed) openProfile(id); });
     },
-    startChat: characterId => invoke({ kind: 'entity_action', id: 'character_chat' }, { characterId, mode: 'new' }),
+    startChat,
   });
   mounts[2].append(myChats.root);
   // Our Home/My Chats browser lives in the hero slot, but also owns the native
@@ -522,12 +553,13 @@ export function setup(ctx: SpindleFrontendContext) {
     const generation = ++request; controller?.abort(); controller = new AbortController(); grid.setAttribute('aria-busy', 'true'); status.textContent = '';
     previous.disabled = true; next.disabled = true;
     const params = new URLSearchParams({ limit: '1000', offset: '0', search: search.value.trim(), sort: sort.value, direction: sort.value === 'name' ? 'asc' : 'desc' });
-    if (filter === 'favorites') { params.set('filter', 'favorites'); params.set('favorite_ids', favorites().join(',')); }
+    // Favorites are matched here rather than sent along: a few hundred IDs overflow the server's URL limit.
+    const wanted = filter === 'favorites' ? new Set(favorites()) : undefined;
     try {
-      const key = params.toString();
+      const key = `${params}${wanted ? `|${[...wanted].join(',')}` : ''}`;
       if (libraryCache?.key !== key) {
         const characters: Character[] = [], ids = new Set<string>();
-        if (filter !== 'favorites' || favorites().length) {
+        if (!wanted || wanted.size) {
           let read = 0;
           // Group before slicing pages: the same saved card can be imported on
           // opposite sides of a native page boundary. Only summary data is
@@ -540,7 +572,7 @@ export function setup(ctx: SpindleFrontendContext) {
             if (!Array.isArray(result.data)) throw new Error('Invalid character index');
             const rows = result.data.filter((c: Character) => c && typeof c.id === 'string' && typeof c.name === 'string');
             let added = 0;
-            for (const character of rows) if (!ids.has(character.id)) { ids.add(character.id); characters.push(character); added++; }
+            for (const character of rows) if (!ids.has(character.id)) { ids.add(character.id); if (!wanted || wanted.has(character.id)) characters.push(character); added++; }
             read += result.data.length;
             const expected = typeof result.total === 'number' && Number.isFinite(result.total) ? result.total : read;
             if (!result.data.length || read >= expected) break;
@@ -575,10 +607,11 @@ export function setup(ctx: SpindleFrontendContext) {
       recent.replaceChildren(); recentSection.hidden = !result.data.length;
       for (const chat of result.data) {
         const node = button('', () => { void invoke({ kind: 'route', id: '/chat/:chatId' }, { chatId: chat.id }); }, 'jb-recent-card');
-        node.append(el('strong', 'jb-recent-name', chat.character_name || chat.name || 'Untitled chat'));
+        const name = payload(chat.metadata).group === true ? chat.name || 'Group chat' : chat.character_name || chat.name || 'Untitled chat';
+        node.append(el('strong', 'jb-recent-name', name));
         const row = el('span', 'jb-recent-body');
         if (chat.character_image_id) { const image = el('img'); image.src = `/api/v1/images/${encodeURIComponent(chat.character_image_id)}?size=sm`; image.alt = ''; image.loading = 'lazy'; row.append(image); }
-        else row.append(el('span', 'jb-recent-avatar', (chat.character_name || chat.name || 'C').slice(0, 1)));
+        else row.append(el('span', 'jb-recent-avatar', name.slice(0, 1)));
         row.append(el('span', 'jb-recent-preview', plain(chat.last_message_preview || '').slice(0, 150) || 'Your conversation is ready to continue.'));
         const count = chat.message_count ?? 0;
         const footer = el('span', 'jb-recent-footer'); footer.append(el('small', '', `${count} ${count === 1 ? 'message' : 'messages'}`), el('span', 'jb-continue', 'Continue'));
@@ -592,7 +625,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function favoriteControl(characterId: string, owner: { isCurrent: () => boolean; onDispose: (cleanup: () => void) => void }, localStatus: HTMLElement, cardName?: string) {
     const toggle = button('Favorite', () => { void save(); });
-    const abort = new AbortController(); let closed = false, busy = false;
+    let closed = false, busy = false;
     const current = () => !disposed && !closed && owner.isCurrent();
     function render() {
       const added = favorites().includes(characterId); toggle.textContent = cardName ? added ? '♥' : '♡' : added ? 'Favorited' : 'Favorite';
@@ -605,14 +638,16 @@ export function setup(ctx: SpindleFrontendContext) {
       const previousWrite = favoriteQueue; let release!: () => void;
       favoriteQueue = new Promise<void>(resolve => { release = resolve; });
       try {
-        await previousWrite; if (!current()) return;
+        // A click is a promise to save: re-drawing the gallery or closing the
+        // profile removes this control, but must not drop the queued write.
+        await previousWrite; if (disposed) return;
         // Re-read the authenticated native preference before merging so unrelated
         // favorites saved from another surface are not replaced by our snapshot.
-        const response = await fetch('/api/v1/settings/favorites', { credentials: 'same-origin', signal: abort.signal });
-        if (!current()) return;
+        const response = await fetch('/api/v1/settings/favorites', { credentials: 'same-origin' });
+        if (disposed) return;
         if (!response.ok && response.status !== 404) throw new Error('read');
         const previous: unknown = response.status === 404 ? [] : payload(await response.json()).value;
-        if (!current()) return;
+        if (disposed) return;
         if (!Array.isArray(previous) || previous.some(id => typeof id !== 'string')) throw new Error('invalid favorites');
         const next = added ? [...new Set([...previous, characterId])] : previous.filter(id => id !== characterId);
         if (JSON.stringify(next) !== JSON.stringify(previous)) {
@@ -620,29 +655,30 @@ export function setup(ctx: SpindleFrontendContext) {
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: next }) });
           if (!saved.ok) throw new Error('save');
         }
-        if (!current()) return;
+        if (disposed) return;
         // Only bridge the short gap until SETTINGS_UPDATED refreshes the host's
         // characters.favorites selector. Persistence belongs to Lumiverse.
         favoriteWrites.set(characterId, added);
-        localStatus.textContent = added ? 'Added to favorites.' : 'Removed from favorites.';
-        if (view === 'browse') void loadCharacters();
-      } catch { if (current()) localStatus.textContent = 'Could not save this favorite. Please try again.'; }
+        if (current()) localStatus.textContent = added ? 'Added to favorites.' : 'Removed from favorites.';
+        // Only the Favorites list changes its contents; elsewhere the heart itself shows the result.
+        if (view === 'browse' && filter === 'favorites') void loadCharacters(); else favoriteHearts.forEach(update => update());
+      } catch { if (current()) localStatus.textContent = 'Could not save this favorite. Please try again.'; else report('Could not save a favorite. Please try again.'); }
       finally { release(); busy = false; if (current()) render(); }
     }
     const stop = subscribeOptionalState(ctx, 'characters.favorites', render);
-    owner.onDispose(() => { closed = true; abort.abort(); stop?.(); });
+    favoriteHearts.add(render); owner.onDispose(() => { closed = true; favoriteHearts.delete(render); stop?.(); });
     render(); return toggle;
   }
   function openProfile(characterId: string, name = 'Character profile', copies: Character[] = []) {
     soundCloud.close();
     modal?.dismiss(); modal = ctx.ui.showModal({ title: name, width: 1120, maxHeight: 1000 });
-    const current = modal; current.root.classList.add('jb-preview', 'jb-profile-window');
+    const current = modal; current.root.classList.add('jb-preview', 'jb-profile-window'); manageDialog(current, name);
     const actions = el('div', 'jb-preview-actions'); const localStatus = el('p', 'jb-status'); localStatus.setAttribute('role', 'status');
     const canStartChat = ctx.host.surfaces?.list(['entity_action']).some(s => s.id === 'character_chat' && s.invocable !== false) ?? false;
     const chat = button('Start new chat', () => {
       if (!canStartChat || chat.disabled) return;
       chat.disabled = true;
-      void invoke({ kind: 'entity_action', id: 'character_chat' }, { characterId, mode: 'new' }).then(ok => {
+      void startChat(characterId).then(ok => {
         if (disposed || modal !== current) return;
         chat.disabled = false; if (ok) current.dismiss(); else localStatus.textContent = 'Enable the extension’s Chats permission in Extensions to start chats here.';
       });
@@ -651,9 +687,13 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!canStartChat) localStatus.textContent = 'Starting a chat needs the extension’s Chats permission. You can still read and favorite this card.';
     const edit = button('Edit card', () => {
       edit.disabled = true;
-      void invoke({ kind: 'modal', id: 'character_editor' }, { id: characterId }).then(ok => {
+      void allowed('characters', 'Edit the character card you opened.').then(async granted => {
         if (disposed || modal !== current) return;
-        edit.disabled = false; if (ok) current.dismiss(); else localStatus.textContent = 'Could not open the character editor. Your profile is still available here.';
+        const ok = granted && await invoke({ kind: 'modal', id: 'character_editor' }, { id: characterId });
+        if (disposed || modal !== current) return;
+        edit.disabled = false;
+        if (ok) current.dismiss();
+        else localStatus.textContent = granted ? 'Could not open the character editor. Your profile is still available here.' : 'Enable the extension’s Characters permission in Extensions to edit cards here.';
       });
     });
     edit.disabled = !ctx.host.surfaces?.list(['modal']).some(s => s.id === 'character_editor' && s.invocable !== false);
@@ -700,11 +740,20 @@ export function setup(ctx: SpindleFrontendContext) {
     for (const event of ['CHARACTER_CREATED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_LIBRARY_CHANGED', 'CHARACTER_AVATAR_CHANGED', 'jar_bridge:imported'] as const) {
       cleanups.push(ctx.events.on(event, () => {
         notePreviews.clear(); libraryCache = undefined; signatures.clear(); request++; controller?.abort();
+        // New cards sort first, so show them; edits and deletions keep the person's page.
+        if (event === 'CHARACTER_CREATED' || event === 'jar_bridge:imported') offset = 0;
         clearTimeout(libraryRefreshTimer);
-        libraryRefreshTimer = setTimeout(() => { if (!disposed) { offset = 0; if (view === 'browse') void loadCharacters(); else myChats.refresh(); } }, 300);
+        libraryRefreshTimer = setTimeout(() => { if (!disposed) { if (view === 'browse') void loadCharacters(); else myChats.refresh(); } }, 300);
       }));
     }
   }
+  // A chat can pin its own connection or model; the active-chat selector does not report that.
+  let connectionTimer: ReturnType<typeof setTimeout> | undefined;
+  if (ctx.events?.on) cleanups.push(ctx.events.on('CHAT_CHANGED', event => {
+    const change = payload(event), id = change.chatId ?? payload(change.chat).id;
+    if (!id || id !== ctx.getActiveChat()?.chatId) return;
+    clearTimeout(connectionTimer); connectionTimer = setTimeout(() => { if (!disposed) void refreshConnection(); }, 300);
+  }), () => clearTimeout(connectionTimer));
   cleanups.push(subscribeOptionalState(ctx, 'characters.favorites', () => { favoriteWrites.clear(); if (view === 'browse') void loadCharacters(); }));
   cleanups.push(subscribeOptionalState(ctx, 'chat.active', () => { void refreshChatHeader(); void refreshConnection(); }), subscribeOptionalState(ctx, 'connections.active', () => { void refreshConnection(); }));
   let lastPath = location.pathname, lastHome = lastPath === '/';

@@ -121,7 +121,8 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
   let pageAbort: AbortController | undefined, detailAbort: AbortController | undefined;
   let profileInjection: Element | undefined;
   let profileCleanup: (() => void) | undefined;
-  let refreshPending = false;
+  let refreshPending = false, detailStale = false, personasStale = false;
+  let refreshPersonas: (() => void) | undefined;
   const rowViews = new Map<string, { row: SpindleGroupedRecentChat; article: HTMLElement; header: HTMLButtonElement }>();
   const personaNames = new Map<string, string>();
   const cleanups: Array<() => void> = [];
@@ -161,7 +162,7 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
     profileCleanup?.(); profileCleanup = undefined;
     if (profileInjection) { try { ctx.dom.uninject(profileInjection); } catch { profileInjection.remove(); } profileInjection = undefined; }
   }
-  function stopDetail() { detailRequest++; detailAbort?.abort(); detailAbort = undefined; clearProfile(); expanded = ''; reloadDetail = undefined; }
+  function stopDetail() { detailRequest++; detailAbort?.abort(); detailAbort = undefined; clearProfile(); expanded = ''; reloadDetail = refreshPersonas = undefined; detailStale = false; }
   function updateSummary() {
     navCount.textContent = chatTotal.toLocaleString();
     summary.textContent = `${groupedTotal.toLocaleString()} ${groupedTotal === 1 ? 'character or group' : 'characters & groups'} · ${chatTotal.toLocaleString()} ${chatTotal === 1 ? 'chat' : 'chats'}`;
@@ -258,19 +259,52 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
     if (!active || disposed) return;
     const key = rowKey(row); const collapse = expanded === key; stopDetail();
     for (const old of list.querySelectorAll<HTMLButtonElement>('.jb-mc-character-header')) old.setAttribute('aria-expanded', 'false');
-    for (const old of list.querySelectorAll<HTMLElement>('.jb-mc-expanded')) old.hidden = true;
+    for (const old of list.querySelectorAll<HTMLElement>('.jb-mc-expanded')) { old.hidden = true; old.replaceChildren(); }
+    // An unfinished rename or delete form went away with its row; stop holding back updates for it.
+    resumeRefresh();
     if (collapse) return;
     expanded = key; header.setAttribute('aria-expanded', 'true'); body.hidden = false; body.replaceChildren(el('p', 'jb-mc-status', 'Loading chats…'));
     const generation = detailRequest; const abort = new AbortController(); detailAbort = abort;
     const current = () => active && !disposed && generation === detailRequest && expanded === key && article.parentElement === list;
     if (row.is_group) {
-      const chat = { id: row.latest_chat_id, name: text(row.latest_chat_name) || 'Group chat' };
-      const card = el('article', 'jb-mc-conversation-card'); const open = button('', () => openChat(chat.id), 'jb-mc-conversation-open'); open.setAttribute('aria-label', 'Continue group chat');
-      const title = el('strong', 'jb-mc-conversation-name', chat.name); open.append(el('time', 'jb-mc-conversation-date', dateLabel(row.updated_at)), title); card.append(open);
-      addChatRowActions(ctx, card, chat, { current,
-        renamed(name) { chat.name = name; title.textContent = name; void load(true); },
-        deleted() { void load(); }, refresh: () => { void load(); }, closed: resumeRefresh });
-      body.replaceChildren(el('p', 'jb-mc-status', 'This is a Lumiverse group conversation.'), card);
+      let groupReads = 0;
+      const editing = () => !!body.querySelector('.jb-mc-conversation-editor:not([hidden])');
+      const renderGroup = (chats: Array<{ id: string; name: string; updated_at: number }>) => {
+        const cards = chats.map(chat => {
+          const card = el('article', 'jb-mc-conversation-card'); card.dataset.chatId = chat.id;
+          const open = button('', () => openChat(chat.id), 'jb-mc-conversation-open'); const label = () => open.setAttribute('aria-label', chats.length > 1 ? `Continue ${chat.name}` : 'Continue group chat'); label();
+          const title = el('strong', 'jb-mc-conversation-name', chat.name); open.append(el('time', 'jb-mc-conversation-date', dateLabel(chat.updated_at)), title); card.append(open);
+          addChatRowActions(ctx, card, chat, { current,
+            renamed(name) { chat.name = name; title.textContent = name; label(); void load(true); },
+            deleted() { void load(); }, refresh: () => { void load(); }, closed: resumeRefresh });
+          return card;
+        });
+        body.replaceChildren(el('p', 'jb-mc-status', chats.length > 1 ? 'These are Lumiverse group conversations.' : 'This is a Lumiverse group conversation.'), ...cards);
+      };
+      const latest = () => ({ id: row.latest_chat_id, name: text(row.latest_chat_name) || 'Group chat', updated_at: row.updated_at });
+      const readGroup = async () => {
+        const read = ++groupReads, members = Array.isArray(row.group_character_ids) ? row.group_character_ids.filter(id => text(id)) : [];
+        // The grouped row names only its newest chat; read the others when it counts more than one.
+        let chats = [latest()], failed = false;
+        if (members.length && count(row.chat_count) > 1) {
+          try {
+            const [all, hidden] = await Promise.all([
+              get<Summary[]>(`/chats/group-chats?character_ids=${encodeURIComponent(members.join(','))}`, abort.signal),
+              get<Array<{ id: string }>>('/chats/hidden-from-recent', abort.signal),
+            ]);
+            if (!Array.isArray(all) || !Array.isArray(hidden)) throw new Error('Invalid native list');
+            const hiddenIds = new Set(hidden.map(item => text(record(item).id)));
+            const others = all.filter(item => text(record(item).id) && item.id !== row.latest_chat_id && !hiddenIds.has(item.id));
+            chats = [...chats, ...others.map(item => ({ id: item.id, name: text(item.name) || 'Group chat', updated_at: item.updated_at }))];
+          } catch { failed = true; }
+        }
+        if (!current() || read !== groupReads) return;
+        if (editing()) { detailStale = true; return; }
+        renderGroup(chats);
+        if (failed) body.append(el('p', 'jb-mc-status', 'Could not load this group’s other chats.'), button('Retry', () => { void readGroup(); }));
+      };
+      reloadDetail = () => { if (editing()) detailStale = true; else void readGroup(); };
+      await readGroup();
       return;
     }
     try {
@@ -329,6 +363,9 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
       const detailStatus = el('p', 'jb-mc-status'); detailStatus.setAttribute('role', 'status'); profile.append(actions, detailStatus); body.append(profile);
       const conversationHeading = el('div', 'jb-mc-conversations-heading'); const conversationSort = select('Sort conversations');
       conversationHeading.append(el('h3', '', 'Chats'), conversationSort); const conversationList = el('div', 'jb-mc-conversations'); body.append(conversationHeading, conversationList);
+      // Rebuilding the list would wipe an open rename or delete form, so late reads wait for it to close.
+      let reloads = 0;
+      const editing = () => !!conversationList.querySelector('.jb-mc-conversation-editor:not([hidden])');
       const renderConversations = () => {
         if (!current()) return;
         // Rebuilding removes the focused row control; return focus to the same chat, or the first one after a delete.
@@ -346,8 +383,8 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
             const messageCount = count(chat.message_count); const messages = el('span', 'jb-mc-conversation-count'); messages.title = `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}`; messages.setAttribute('aria-label', messages.title); messages.append(icon('new-chat'), String(messageCount));
             open.append(meta, el('strong', 'jb-mc-conversation-name', text(chat.name) || 'Untitled chat'), el('p', 'jb-mc-conversation-preview', plain(chat.last_message_preview) || 'No messages yet.'), messages); card.append(open);
             addChatRowActions(ctx, card, chat, { current,
-              renamed(name) { chat.name = name; renderConversations(); void load(true); },
-              deleted() { const index = chats.findIndex(item => item.id === chat.id); if (index >= 0) chats.splice(index, 1); renderConversations(); void load(true); },
+              renamed(name) { reloads++; chat.name = name; renderConversations(); void load(true); },
+              deleted() { reloads++; const index = chats.findIndex(item => item.id === chat.id); if (index >= 0) chats.splice(index, 1); renderConversations(); void load(true); },
               refresh: () => { void load(); }, closed: resumeRefresh });
             conversationList.append(card);
           }
@@ -360,26 +397,34 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
         }
       };
       reloadDetail = () => {
-        if (conversationList.querySelector('.jb-mc-conversation-editor:not([hidden])')) return;
+        const read = ++reloads;
+        if (editing()) { detailStale = true; return; }
         void Promise.all([
           runtimeChats.listForCharacter ? runtimeChats.listForCharacter(row.character_id) : get<Summary[]>(`/chats/character-chats/${encodeURIComponent(row.character_id)}`, abort.signal),
           get<Array<{ id: string }>>('/chats/hidden-from-recent', abort.signal),
         ]).then(([fresh, hidden]) => {
-          if (!current() || !Array.isArray(fresh) || !Array.isArray(hidden)) return;
+          if (!current() || read !== reloads || !Array.isArray(fresh) || !Array.isArray(hidden)) return;
+          if (editing()) { detailStale = true; return; }
           const hiddenNow = new Set(hidden.map(item => text(record(item).id)));
           const known = new Map(chats.map(chat => [chat.id, chat.metadata]));
           chats.splice(0, chats.length, ...fresh.filter(item => text(record(item).id) && !hiddenNow.has(item.id)).map(item => ({ ...item, metadata: known.get(item.id) })));
-          renderConversations();
-        }, () => { if (current()) detailStatus.textContent = 'Could not refresh these chats. Collapse and reopen this character to retry.'; });
+          renderConversations(); refreshPersonas?.();
+        }, () => { if (current() && read === reloads) detailStatus.textContent = 'Could not refresh these chats. Collapse and reopen this character to retry.'; });
       };
       conversationSort.addEventListener('change', renderConversations); renderConversations();
       // The summary DTO intentionally omits metadata. Read it once for this
       // expanded character, never fetch messages or one request per chat.
-      void readChatMetadata(row.character_id, abort.signal).then(async metadata => {
-        if (!current()) return;
-        for (const chat of chats) chat.metadata = metadata.get(chat.id);
-        await resolvePersonas(chats, abort.signal); if (current() && !conversationList.querySelector('.jb-mc-conversation-editor:not([hidden])')) renderConversations();
-      }).catch(() => { /* Missing optional identity must leave the badge absent. */ });
+      refreshPersonas = () => {
+        void (async () => {
+          if (chats.some(chat => !chat.metadata)) {
+            const metadata = await readChatMetadata(row.character_id, abort.signal); if (!current()) return;
+            for (const chat of chats) chat.metadata = metadata.get(chat.id) ?? chat.metadata;
+          }
+          await resolvePersonas(chats, abort.signal); if (!current()) return;
+          if (editing()) detailStale = true; else renderConversations();
+        })().catch(() => { /* Missing optional identity must leave the badge absent. */ });
+      };
+      refreshPersonas();
     } catch {
       if (current()) localError(body, () => { expanded = ''; void expand(row, article, header, body); });
     }
@@ -420,14 +465,18 @@ export function createMyChats(ctx: SpindleFrontendContext, options: MyChatsOptio
     if (disposed || !active) return;
     if (list.querySelector('.jb-mc-conversation-editor:not([hidden])')) { refreshPending = true; return; }
     refreshPending = false; void load(true);
+    if (personasStale) { personasStale = false; refreshPersonas?.(); }
   }
-  function resumeRefresh() { if (refreshPending) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); } }
+  function resumeRefresh() { if (detailStale) { detailStale = false; reloadDetail?.(); } if (refreshPending) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); } }
   if (ctx.events?.on) for (const event of ['CHAT_CREATED', 'CHAT_CHANGED', 'CHAT_DELETED', 'MESSAGE_SENT', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_AVATAR_CHANGED', 'PERSONA_CHANGED', 'jar_bridge:imported', 'jar_bridge:chat_imported']) {
-    cleanups.push(ctx.events.on(event, () => { if (event.startsWith('PERSONA_')) personaNames.clear(); clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); }));
+    cleanups.push(ctx.events.on(event, () => { if (event.startsWith('PERSONA_')) { personaNames.clear(); personasStale = true; } clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); }));
   }
   return {
     root,
-    activate() { if (disposed || active) return; active = true; root.hidden = false; void load(); },
+    activate() { if (disposed || active) return; active = true; root.hidden = false;
+      // Text typed just before leaving is still in the box; apply it.
+      const typed = search.value.trim(); if (typed !== query) { query = typed; offset = 0; }
+      void load(); },
     deactivate() { active = false; root.hidden = true; request++; pageAbort?.abort(); stopDetail(); clearTimeout(searchTimer); clearTimeout(refreshTimer); root.removeAttribute('aria-busy'); },
     refresh, setSearch,
     destroy() { if (disposed) return; disposed = true; active = false; request++; pageAbort?.abort(); stopDetail(); clearTimeout(searchTimer); clearTimeout(refreshTimer); cleanups.reverse().forEach(cleanup => cleanup()); root.remove(); },

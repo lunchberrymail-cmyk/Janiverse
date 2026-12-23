@@ -1,3 +1,4 @@
+import { manageDialog } from './dialog';
 import type { SpindleFrontendContext, SpindleHostSurfaceRef, SpindleModalHandle } from 'lumiverse-spindle-types';
 import type { TutorialFeature } from './feature-tutorials';
 
@@ -24,12 +25,13 @@ export type WayActions = { show(way: LumiverseWay): void | boolean | Promise<voi
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
   const result = document.createElement(tag); result.className = cls; result.textContent = text; return result;
 }
-function showButton(way: LumiverseWay, actions: WayActions, status: HTMLElement, before?: () => void) {
+function showButton(way: LumiverseWay, actions: WayActions, status: HTMLElement, before?: () => void | boolean) {
   const show = make('button', 'jb-button', way.tutorial ? 'Show me how' : 'Show me where'); show.type = 'button';
   show.addEventListener('click', () => {
     if (show.disabled) return;
-    show.disabled = true; status.textContent = '';
-    before?.();
+    status.textContent = '';
+    if (before?.() === false) { status.textContent = 'This closes the form and your draft is lost. Click again to continue.'; return; }
+    show.disabled = true;
     void Promise.resolve().then(() => actions.show(way)).then(ok => { if (ok === false) status.textContent = `This shortcut is unavailable. ${way.where}`; },
       (error: unknown) => { status.textContent = error instanceof Error && error.message ? error.message : `Could not open it. ${way.where}`; })
       .finally(() => { show.disabled = false; });
@@ -38,7 +40,7 @@ function showButton(way: LumiverseWay, actions: WayActions, status: HTMLElement,
 }
 
 /** A quiet note at the bottom of a Janiverse window: the same thing in plain Lumiverse. */
-export function mountLumiverseWay(target: HTMLElement, id: string, actions: WayActions, close?: () => void) {
+export function mountLumiverseWay(target: HTMLElement, id: string, actions: WayActions, close?: () => void | boolean) {
   const way = lumiverseWays.find(item => item.id === id); if (!way) return;
   const root = make('aside', 'jb-lumiverse-way'); root.setAttribute('aria-label', 'In plain Lumiverse');
   const text = make('p'); text.append('Leaving Janiverse later? In Lumiverse this is ', make('strong', '', way.lumiverse), `. ${way.where}`);
@@ -53,7 +55,7 @@ export function openLumiverseWays(ctx: SpindleFrontendContext, actions: WayActio
   const settings = ctx.settings;
   const modal = ctx.ui.showModal({ title: 'Use Lumiverse on its own', width: 640, maxHeight: 860 });
   modal.root.classList.add('jb-lumiverse-ways', 'jb-settings');
-  let closed = false; modal.onDismiss(() => { closed = true; });
+  let closed = false; modal.onDismiss(() => { closed = true; }); manageDialog(modal, 'Use Lumiverse on its own');
   const learned = new Set<string>();
   const intro = make('p', 'jb-settings-intro', 'Janiverse saves everything in Lumiverse itself, so you can keep going without it. Learn where each tool lives, then tick it off.');
   const progress = make('p', 'jb-lumiverse-ways-progress'); progress.setAttribute('aria-live', 'polite');

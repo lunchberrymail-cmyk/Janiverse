@@ -225,7 +225,8 @@ describe('native lifecycle isolation', () => {
     expect(document.querySelector('script,iframe')).toBeNull(); expect(node<HTMLMetaElement>('meta').content).toBe(blockedPolicy);
     expect(opened).toHaveLength(1); const url = new URL(opened[0].url);
     expect(url.origin).toBe('https://w.soundcloud.com'); expect(url.searchParams.get('auto_play')).toBe('true'); expect(opened[0].name).toBe('janiverse-soundcloud'); expect(opened[0].features).toContain('popup');
-    expect(opened[0].window.opener).toBeNull(); expect(node('.jb-soundcloud-status').textContent).toContain('small SoundCloud window'); expect(stop.hidden).toBe(false);
+    // Browsers only let the page close a window that still has its opener.
+    expect(opened[0].window.opener).not.toBeNull(); expect(node('.jb-soundcloud-status').textContent).toContain('small SoundCloud window'); expect(stop.hidden).toBe(false);
     stop.click(); expect(opened[0].window.closed).toBe(true); expect(stop.hidden).toBe(true);
     play.click(); expect(opened).toHaveLength(2); current = { chatId: 'chat-2', characterId: 'character-2' }; emit('CHAT_CHANGED'); await settle(); expect(opened[1].window.closed).toBe(true);
     policy(allowedPolicy); player!.refresh(); await settle(); expect(node<HTMLButtonElement>('.jb-soundcloud-show').hidden).toBe(false); expect(node<HTMLParagraphElement>('.jb-soundcloud-status').hidden).toBe(true);

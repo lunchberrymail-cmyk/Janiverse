@@ -19,7 +19,7 @@ export function createSoundtrackField(ctx: SpindleFrontendContext, signal?: Abor
   root.append(label, input, hint, extract, status, help);
   function validate(required = false) {
     if ((!required && !input.value.trim()) || soundCloudTrackInput(input.value)) { input.removeAttribute('aria-invalid'); status.textContent = ''; return true; }
-    input.setAttribute('aria-invalid', 'true'); status.textContent = 'Use a public SoundCloud track link or its SoundCloud embed code. Playlists and private links are not supported.'; input.focus(); return false;
+    input.setAttribute('aria-invalid', 'true'); status.textContent = /^https:\/\/on\.soundcloud\.com\//i.test(input.value.trim()) ? 'This is a short share link. Open it in your browser, then copy the full soundcloud.com address here.' : 'Use a public SoundCloud track link or its SoundCloud embed code. Playlists and private links are not supported.'; input.focus(); return false;
   }
   input.addEventListener('input', () => { input.removeAttribute('aria-invalid'); status.textContent = ''; });
   extract.addEventListener('click', () => { if (!validate(true)) return; input.value = soundCloudTrackInput(input.value)!; status.textContent = 'Track ready. Save the character or soundtrack to keep it.'; });

@@ -4,7 +4,7 @@ import { subscribeOptionalState } from './optional-state';
 export type SettingsSection = 'settings' | 'memory' | 'customize';
 type ModalOptions = Parameters<SpindleFrontendContext['ui']['showModal']>[0];
 type Child = { root: HTMLElement; handle: SpindleModalHandle; closed: boolean; dismiss(): void };
-type WindowState = { modal: SpindleModalHandle; content: HTMLElement; tabs: Map<SettingsSection, HTMLButtonElement>; collapse: HTMLButtonElement; frame?: HTMLElement; child?: Child; section: SettingsSection; scroll: Map<SettingsSection, number>; stopRestore?: () => void; collapsed: boolean; closed: boolean; closePending: boolean; chatId: string | null; pathname: string | null; previousFocus: HTMLElement | null };
+type WindowState = { modal: SpindleModalHandle; content: HTMLElement; tabs: Map<SettingsSection, HTMLButtonElement>; collapse: HTMLButtonElement; frame?: HTMLElement; child?: Child; section: SettingsSection; scroll: Map<SettingsSection, number>; stopRestore?: () => void; collapsed: boolean; closed: boolean; closePending: boolean; forceClose: boolean; chatId: string | null; pathname: string | null; previousFocus: HTMLElement | null };
 let nextWindowId = 0;
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
@@ -19,7 +19,12 @@ export function createSettingsWindow(ctx: SpindleFrontendContext, options: { nav
   // Editors mark native writes with data-jb-saving; closing waits so they can finish and report partial failures.
   const saving = (window: WindowState) => !!window.child?.root.querySelector('[data-jb-saving="true"]') || window.child?.root.getAttribute('data-jb-saving') === 'true';
   function updateNavigation(window: WindowState) {
-    if (window.closePending && !saving(window)) { window.modal.dismiss(); return; }
+    if (window.closePending && !saving(window)) {
+      window.closePending = false;
+      // Stay open for a failed save the person still needs to read, unless their chat or page is gone.
+      if (window.forceClose || !window.child?.root.querySelector('[role="status"][data-tone="error"]')) { window.modal.dismiss(); return; }
+      setCollapsed(window, false);
+    }
     const busy = !!window.child?.root.querySelector('[aria-busy="true"]') || window.child?.root.getAttribute('aria-busy') === 'true';
     for (const [section, tab] of window.tabs) {
       tab.setAttribute('aria-selected', String(section === window.section)); tab.tabIndex = section === window.section ? 0 : -1;
@@ -33,7 +38,7 @@ export function createSettingsWindow(ctx: SpindleFrontendContext, options: { nav
     window.modal.root.classList.toggle('jb-settings-window-collapsed', value); window.frame?.classList.toggle('jb-settings-window-collapsed', value);
     window.collapse.textContent = value ? '+' : '−'; window.collapse.setAttribute('aria-label', value ? 'Expand settings' : 'Collapse settings'); window.collapse.setAttribute('aria-expanded', String(!value));
   }
-  function close() { if (current && saving(current)) current.closePending = true; else current?.modal.dismiss(); }
+  function close(force = false) { if (current && saving(current)) { current.closePending = true; current.forceClose ||= force; } else current?.modal.dismiss(); }
   function makeWindow(section: SettingsSection): WindowState {
     const previousFocus = document.activeElement as HTMLElement | null;
     const modal = ctx.ui.showModal({ title: 'Chat settings', width: 520, maxHeight: 960 });
@@ -47,11 +52,11 @@ export function createSettingsWindow(ctx: SpindleFrontendContext, options: { nav
       frame.firstElementChild?.classList.add('jb-settings-window-native-header');
     }
     const header = element('header', 'jb-settings-window-header');
-    const dismiss = element('button', 'jb-settings-window-icon', '×'); dismiss.type = 'button'; dismiss.setAttribute('aria-label', 'Close settings'); dismiss.addEventListener('click', close);
+    const dismiss = element('button', 'jb-settings-window-icon', '×'); dismiss.type = 'button'; dismiss.setAttribute('aria-label', 'Close settings'); dismiss.addEventListener('click', () => close());
     const collapse = element('button', 'jb-settings-window-icon', '−'); collapse.type = 'button'; collapse.setAttribute('aria-label', 'Collapse settings'); collapse.setAttribute('aria-expanded', 'true');
     const tabs = element('nav', 'jb-settings-window-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Chat settings sections');
     const content = element('div', 'jb-settings-window-content'); content.id = `jb-settings-window-${++nextWindowId}`; content.setAttribute('role', 'tabpanel');
-    const window: WindowState = { modal, content, tabs: new Map(), collapse, frame: hasHostFrame ? frame : undefined, section, scroll: new Map(), collapsed: false, closed: false, closePending: false, chatId: ctx.getActiveChat()?.chatId ?? null, pathname: typeof location === 'undefined' ? null : location.pathname, previousFocus };
+    const window: WindowState = { modal, content, tabs: new Map(), collapse, frame: hasHostFrame ? frame : undefined, section, scroll: new Map(), collapsed: false, closed: false, closePending: false, forceClose: false, chatId: ctx.getActiveChat()?.chatId ?? null, pathname: typeof location === 'undefined' ? null : location.pathname, previousFocus };
     for (const [label, key] of [['Settings', 'settings'], ['Memory', 'memory'], ['Customize', 'customize']] as const) {
       const tab = element('button', '', label); tab.type = 'button'; tab.id = `${content.id}-${key}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', content.id);
       tab.addEventListener('click', () => {
@@ -129,7 +134,7 @@ export function createSettingsWindow(ctx: SpindleFrontendContext, options: { nav
     }
     return child.handle;
   }
-  const stopChat = subscribeOptionalState(ctx, 'chat.active', () => { if (current && current.chatId !== (ctx.getActiveChat()?.chatId ?? null)) close(); });
+  const stopChat = subscribeOptionalState(ctx, 'chat.active', () => { if (current && current.chatId !== (ctx.getActiveChat()?.chatId ?? null)) close(true); });
   return {
     context(section: SettingsSection) {
       let context = contexts.get(section);
@@ -145,8 +150,11 @@ export function createSettingsWindow(ctx: SpindleFrontendContext, options: { nav
     },
     getEditorRoot() { return current?.child?.root; },
     dismissEditor() { current?.child?.dismiss(); },
-    syncRoute() { if (current && current.pathname !== (typeof location === 'undefined' ? null : location.pathname)) close(); },
-    close,
+    syncRoute() { if (current && current.pathname !== (typeof location === 'undefined' ? null : location.pathname)) close(true); },
+    close: () => close(),
+    collapse() { if (current) setCollapsed(current, true); },
+    /** A native save is running: bring its window forward instead of replacing it. */
+    busy() { if (!current || current.closed || !saving(current)) return false; setCollapsed(current, false); return true; },
     destroy() { if (disposed) return; disposed = true; stopChat?.(); current?.modal.dismiss(); contexts.clear(); },
   };
 }
